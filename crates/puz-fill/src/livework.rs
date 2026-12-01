@@ -126,6 +126,8 @@ pub struct Snapshot {
     pub focus: Option<FocusSnap>,
     /// Empty squares with only one possible letter, and answers with one word left (crossing check only).
     pub forced: Option<Forced>,
+    /// Fill flexibility per empty square (`flex`). None for a full grid.
+    pub flexibility: Option<crate::flex::Flex>,
     /// Seconds the full search took (or has taken so far).
     pub search_seconds: Option<f32>,
     /// Words checked so far.
@@ -145,6 +147,7 @@ impl Snapshot {
             slots: vec![],
             focus: None,
             forced: None,
+            flexibility: None,
             search_seconds: None,
             words_checked: 0,
             error: None,
@@ -171,6 +174,7 @@ impl Snapshot {
         self.slots = a.summaries();
         // Proven-dead words drop out, so more letters can be forced as the search goes.
         self.forced = Some(a.forced());
+        self.flexibility = a.flexibility;
         self.focus = focus;
         self.words_checked = words_checked;
     }

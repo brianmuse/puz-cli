@@ -429,6 +429,7 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
                 serde_json::to_string_pretty(&serde_json::json!({
                     "fillable": a.fillable, "seconds": secs, "sample_fill": a.sample_fill,
                     "hotspots": a.hotspots, "slots": a.check.slots, "rebus": a.check.rebus,
+                    "flexibility": a.flexibility,
                 }))?
             );
             return Ok(());
@@ -436,6 +437,7 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
         for n in engine::rebus_notes(&a.check.rebus) {
             println!("{n}");
         }
+        println!("{}", puz_fill::flex::describe(a.flexibility));
         match outcome {
             live::SearchOutcome::Filled(grid) => {
                 println!("Fillable. Found a fill in {secs:.1}s:");

@@ -12,6 +12,7 @@
 //! - `pattern`: whole black-square patterns, and trimming black squares.
 //! - `suggest`: black squares that make a stuck grid fill.
 //! - `live`, `livework`: fillable status and word verdicts, and the steps of a live check.
+//! - `flex`: fill flexibility, an estimate of the room the empty squares have.
 //! - `words`: word quality and the user's banned and liked words (given by the host).
 //! - `collisions`: answers that repeat across a set of puzzles.
 //! - `submit`: the NYT submission helper (form answers and checks).
@@ -26,6 +27,7 @@ pub mod autofill;
 pub mod collisions;
 pub mod crosswordese;
 pub mod engine;
+pub mod flex;
 pub mod green_paint;
 pub mod live;
 pub mod livework;

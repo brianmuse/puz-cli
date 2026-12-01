@@ -66,6 +66,8 @@ pub struct Analysis {
     pub fillable: Fillable,
     pub sample_fill: Option<Vec<String>>,
     pub hotspots: Option<Heat>,
+    /// Fill flexibility per empty square (`flex::estimate` on the crossing check's word lists).
+    pub flexibility: Option<crate::flex::Flex>,
     /// Every full fill found so far, oldest first.
     found: Vec<Arc<Vec<String>>>,
     /// The word list options, as text, so `Known` can tell whether two analyses used the same list.
@@ -191,12 +193,15 @@ impl Analysis {
                 }
             })
             .collect();
+        // The crossing check failing means no fill: flexibility 0.
+        let flexibility = crate::flex::estimate(&cfg, &pruned, &p.grid).map(|f| if check.consistent { f } else { crate::flex::Flex { value: 0.0, log_fills: f64::NEG_INFINITY, ..f } });
         let (fillable, hotspots) = if check.consistent { (Fillable::Unknown, None) } else { (Fillable::No, check.hotspots.clone()) };
         Ok(Analysis {
             puzzle: p.clone(),
             cfg,
             pruned,
             check,
+            flexibility,
             verdicts,
             fills: vec![HashMap::new(); n],
             fillable,
