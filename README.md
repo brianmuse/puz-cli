@@ -27,17 +27,11 @@
 
 ---
 
-macOS and Linux:
-
 ```sh
-curl -fsSL https://swords.cx/install.sh | sh
+npm i -g @swords-cx/puz && puz setup && puz wordlist install
 ```
 
-Windows (PowerShell):
-
-```powershell
-irm https://swords.cx/install.ps1 | iex
-```
+That installs `puz`, asks your name, and gets the word list for the fill commands. No Node.js? See [Install](#install) for a one-line script.
 
 ```console
 $ puz show hello-world.json
@@ -61,13 +55,27 @@ H E L L O
 
 ## Install
 
+With npm, on macOS, Linux or Windows (needs [Node.js](https://nodejs.org)):
+
+```sh
+npm i -g @swords-cx/puz && puz setup && puz wordlist install
+```
+
+- `npm i -g @swords-cx/puz` installs the `puz` command. npm installs only the build for your computer, with no install script.
+- `puz setup` asks your name (the author of your puzzles) and, if you like, an email to keep your Swords puzzles on any device.
+- `puz wordlist install` downloads the word list the fill commands use.
+
+Update it with `npm i -g @swords-cx/puz@latest`.
+
+Without Node.js, use the install script. It installs puz and runs the same two steps.
+
 macOS and Linux:
 
 ```sh
 curl -fsSL https://swords.cx/install.sh | sh
 ```
 
-This puts `puz` in `~/.local/bin` and runs `puz setup`.
+This puts `puz` in `~/.local/bin`. `puz` tells you when a new version is out; `puz update` installs it.
 
 Windows (PowerShell):
 
@@ -75,18 +83,11 @@ Windows (PowerShell):
 irm https://swords.cx/install.ps1 | iex
 ```
 
-This puts `puz.exe` in `%LOCALAPPDATA%\Programs\puz`, adds that folder to your PATH and runs `puz setup`.
+This puts `puz.exe` in `%LOCALAPPDATA%\Programs\puz` and adds that folder to your PATH.
 
-With npm (any of the three systems):
+Pick one way to install. With both, the `puz` that comes first on your PATH runs (`which puz` shows which). Both use the same settings and puzzles.
 
-```sh
-npx @swords-cx/puz --help     # run it once, with no install
-npm i -g @swords-cx/puz       # install the puz command
-```
-
-npm installs only the build for your computer. Update it with `npm i -g @swords-cx/puz@latest`.
-
-There are builds for macOS (Apple silicon and Intel), Linux (x64 and arm64) and Windows (x64). `puz` tells you when a new version is out; `puz update` installs it. Anything else: [build from source](#build-from-source).
+There are builds for macOS (Apple silicon and Intel), Linux (x64 and arm64) and Windows (x64). Anything else: [build from source](#build-from-source).
 
 ## Try it
 
@@ -156,7 +157,7 @@ This is one Cargo workspace with four packages:
 
 ## How to release
 
-A tag starts the release. GitHub Actions (`.github/workflows/release.yml`) builds the five programs, writes `SHA256SUMS`, and makes the GitHub Release. swords.cx serves the newest release within 5 minutes, so the site needs no deploy.
+A tag starts the release. GitHub Actions (`.github/workflows/release.yml`) builds the five programs, writes `SHA256SUMS`, and makes the GitHub Release. Then it publishes `@swords-cx/puz` and its five platform packages to npm (`npm/build.mjs`). npm trusts this workflow (trusted publishing), so there is no npm token. swords.cx serves the newest release within 5 minutes, so the site needs no deploy.
 
 1. Set the new version in `Cargo.toml` (`[workspace.package] version`, and the matching `puz-core` and `puz-fill` versions in `crates/puz/Cargo.toml`). Run `cargo build --release` to update `Cargo.lock`.
 2. Commit: `git commit -am "puz X.Y.Z"`.

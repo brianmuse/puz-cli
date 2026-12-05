@@ -12,24 +12,25 @@ The command is `puz`. The package is `puz-cli`.
 
 ## Install
 
-macOS and Linux:
+With npm (needs Node.js):
 
 ```sh
-curl -fsSL https://swords.cx/install.sh | sh   # puts puz in ~/.local/bin and runs puz setup
+npm i -g @swords-cx/puz && puz setup && puz wordlist install   # update with npm i -g @swords-cx/puz@latest
+```
+
+Without Node.js, macOS and Linux:
+
+```sh
+curl -fsSL https://swords.cx/install.sh | sh   # puts puz in ~/.local/bin, runs puz setup and offers the word list
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://swords.cx/install.ps1 | iex   # puts puz in %LOCALAPPDATA%\Programs\puz, adds it to your PATH, runs puz setup
+irm https://swords.cx/install.ps1 | iex   # puts puz in %LOCALAPPDATA%\Programs\puz, adds it to your PATH, runs puz setup and offers the word list
 ```
 
-With npm:
-
-```sh
-npx @swords-cx/puz --help   # run it once, with no install
-npm i -g @swords-cx/puz     # install the puz command; update with npm i -g @swords-cx/puz@latest
-```
+Pick one way to install. With both, the `puz` that comes first on your PATH runs (`which puz` shows which). Both use the same settings and puzzles.
 
 There are builds for macOS (Apple Silicon and Intel), Linux (x64 and arm64) and Windows (x64).
 

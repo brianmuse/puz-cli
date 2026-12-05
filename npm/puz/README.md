@@ -2,22 +2,15 @@
 
 Make crossword puzzles from the command line. Publish them on [swords.cx](https://swords.cx) and get a link anyone can solve.
 
-## Run it
-
-Run it once, with no install:
+## Install
 
 ```sh
-npx {{name}} --help
+npm i -g {{name}} && puz setup && puz wordlist install
 ```
 
-Install the `puz` command:
+`puz setup` asks your name (the author of your puzzles) and, if you like, an email. `puz wordlist install` gets the word list for the fill commands.
 
-```sh
-npm i -g {{name}}
-puz setup
-```
-
-`puz setup` saves your name, the author of your puzzles.
+Then try `puz publish hello-world.puz`: a small puzzle, with a link anyone can solve.
 
 There are builds for macOS (Apple silicon and Intel), Linux (x64 and arm64) and Windows (x64). npm installs only the one for your computer, from a package like `{{name}}-darwin-arm64`. Nothing downloads at install time, and there is no install script.
 

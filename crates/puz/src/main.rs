@@ -849,8 +849,34 @@ fn read_json_arg(file: &Path) -> Result<String> {
     }
 }
 
+/// What a bare `puz` prints: the few commands to start with, not the full list (`puz help` has that).
+const START: &str = "\
+Make and edit crossword puzzle files from the command line.
+
+Start here:
+  puz setup                              Save your name, the author of your puzzles
+  puz new \"My Puzzle\"                    Make a blank 15x15 puzzle (my-puzzle.json)
+  puz show my-puzzle.json                Print the grid and its answers
+  puz block my-puzzle.json 5,0           Add a black square (and its symmetric partner)
+  puz place my-puzzle.json 1a CRANE      Write a word into 1-Across
+  puz clue my-puzzle.json 1a \"Tall bird\" Write its clue
+  puz export my-puzzle.json --format pdf Print it
+
+Fill the grid:
+  puz wordlist install                   Get a word list (once)
+  puz autofill my-puzzle.json            Fill the empty squares with good words
+
+Every command:      puz help
+One command:        puz help place
+How-to guides:      puz guide";
+
 fn main() {
     swords_client::api::set_client("puz", update::VERSION);
+    // A bare `puz` gets a short start screen instead of the full command list.
+    if std::env::args_os().len() == 1 {
+        println!("puz {}: {START}", update::VERSION);
+        return;
+    }
     let cli = Cli::parse();
     let json = std::env::args_os().any(|a| a == "--json");
     let quiet = update::Quiet::start(json, matches!(cli.cmd, Cmd::Update { .. }));
