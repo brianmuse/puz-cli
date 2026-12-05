@@ -77,6 +77,15 @@ irm https://swords.cx/install.ps1 | iex
 
 This puts `puz.exe` in `%LOCALAPPDATA%\Programs\puz`, adds that folder to your PATH and runs `puz setup`.
 
+With npm (any of the three systems):
+
+```sh
+npx @swords-cx/puz --help     # run it once, with no install
+npm i -g @swords-cx/puz       # install the puz command
+```
+
+npm installs only the build for your computer. Update it with `npm i -g @swords-cx/puz@latest`.
+
 There are builds for macOS (Apple silicon and Intel), Linux (x64 and arm64) and Windows (x64). `puz` tells you when a new version is out; `puz update` installs it. Anything else: [build from source](#build-from-source).
 
 ## Try it

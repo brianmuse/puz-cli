@@ -24,6 +24,13 @@ Windows (PowerShell):
 irm https://swords.cx/install.ps1 | iex   # puts puz in %LOCALAPPDATA%\Programs\puz, adds it to your PATH, runs puz setup
 ```
 
+With npm:
+
+```sh
+npx @swords-cx/puz --help   # run it once, with no install
+npm i -g @swords-cx/puz     # install the puz command; update with npm i -g @swords-cx/puz@latest
+```
+
 There are builds for macOS (Apple Silicon and Intel), Linux (x64 and arm64) and Windows (x64).
 
 Or build it:
@@ -35,7 +42,7 @@ alias puz=target/release/puz   # or put target/release on your PATH
 
 `puz setup` asks for your name (the author of your puzzles) and, if you like, an email to keep your Swords puzzles on any device.
 
-`puz update` gets the newest puz. Once a day, at a terminal, puz asks the Swords site for the newest version number and prints one line after a command when a newer puz is out. It sends only its own version. It does not check in scripts, in CI, in an AI agent's run, or with `--json`. Turn it off with `PUZ_NO_UPDATE_CHECK=1`.
+`puz update` gets the newest puz. For a puz installed with npm, it tells you the npm command instead. Once a day, at a terminal, puz asks the Swords site for the newest version number and prints one line after a command when a newer puz is out. It sends only its own version. It does not check in scripts, in CI, in an AI agent's run, or with `--json`. Turn it off with `PUZ_NO_UPDATE_CHECK=1`.
 
 ## Quick start
 

@@ -111,3 +111,50 @@ jobs:
             --title "puz ${GITHUB_REF_NAME#v}" \
             --generate-notes \
             --verify-tag
+
+  # Publish the release files to npm (see npm/build.mjs). Platform packages go first, then the
+  # main package. Without the NPM_TOKEN secret this job skips its steps and the release still passes.
+  # A version that is already on npm is skipped, so a re-run is safe.
+  npm:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - name: Check for the npm token
+        id: token
+        run: |
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            echo "have=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No NPM_TOKEN secret: skipping npm publish."
+            echo "have=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4.2.2
+        if: steps.token.outputs.have == 'true'
+      - uses: actions/setup-node@v4.4.0
+        if: steps.token.outputs.have == 'true'
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Build the packages
+        if: steps.token.outputs.have == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node npm/build.mjs --tag "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --out npm/out
+      - name: Publish
+        if: steps.token.outputs.have == 'true'
+        working-directory: npm/out
+        run: |
+          while read -r dir; do
+            name=$(node -p "require('./$dir/package.json').name")
+            version=$(node -p "require('./$dir/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already on npm."
+              continue
+            fi
+            (cd "$dir" && npm publish --access public --provenance)
+          done < publish-order.txt

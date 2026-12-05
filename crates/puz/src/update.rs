@@ -51,6 +51,30 @@ pub fn invoked_file(argv0: &OsStr, path_var: Option<OsString>) -> Option<PathBuf
     std::env::split_paths(&path_var?).map(|dir| dir.join(name)).find(|file| file.is_file())
 }
 
+/// The npm package this puz came from, like `@swords-cx/puz`, when the file sits in a `node_modules`
+/// folder (an `npm i -g` or `npx` install). npm owns that file, so puz must not replace it. The binary
+/// is in a platform package like `@swords-cx/puz-darwin-arm64`; the name to install is the part before
+/// the first `-`, in the same scope.
+pub fn npm_package(file: &Path) -> Option<String> {
+    let parts: Vec<String> = file.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let at = parts.iter().rposition(|p| p == "node_modules")?;
+    let first = parts.get(at + 1)?;
+    let (scope, name) = match first.strip_prefix('@') {
+        Some(_) => (Some(first.as_str()), parts.get(at + 2)?.as_str()),
+        None => (None, first.as_str()),
+    };
+    let name = name.split('-').next().filter(|n| !n.is_empty())?;
+    Some(scope.map_or(name.to_string(), |s| format!("{s}/{name}")))
+}
+
+/// The command that updates this puz: `puz update`, or the npm command for an npm install.
+pub fn update_command(exe: Option<&Path>) -> String {
+    match exe.and_then(npm_package) {
+        Some(pkg) => format!("npm i -g {pkg}@latest"),
+        None => "puz update".to_string(),
+    }
+}
+
 /// Why this file can't be replaced, or nothing when it can.
 pub fn refusal(file: &Path) -> Option<String> {
     let Ok(meta) = fs::symlink_metadata(file) else {
@@ -126,6 +150,9 @@ pub fn update(json: bool) -> Result<()> {
         bail!("An AI agent may not update puz. The user runs `puz update` in a terminal.");
     }
     let site = site();
+    if let Some(cmd) = std::env::current_exe().ok().filter(|me| npm_package(me).is_some()).map(|me| update_command(Some(&me))) {
+        bail!("This puz was installed with npm, so npm updates it. Run: {cmd}");
+    }
     if let Some(why) = std::env::args_os().next().and_then(|a| invoked_file(&a, std::env::var_os("PATH"))).filter(|f| f.is_symlink()).and_then(|f| refusal(&f)) {
         bail!(why);
     }
@@ -268,9 +295,9 @@ pub fn skip(var: &dyn Fn(&str) -> Option<String>, terminal: bool, json: bool) ->
     }
 }
 
-/// The line that says a newer puz is out, or None.
-pub fn notice(newest: &str, current: &str) -> Option<String> {
-    (plausible(newest) && newer(newest, current)).then(|| format!("puz {newest} is out (you have {current}). Run: puz update"))
+/// The line that says a newer puz is out, or None. `update` is the command that updates it.
+pub fn notice(newest: &str, current: &str, update: &str) -> Option<String> {
+    (plausible(newest) && newer(newest, current)).then(|| format!("puz {newest} is out (you have {current}). Run: {update}"))
 }
 
 /// The quiet check for one run. `start` it before the command runs, `finish` it after.
@@ -314,7 +341,7 @@ impl Quiet {
             newest = c.newest;
         }
         // One line, set apart from the command's own output by a blank line.
-        if let Some(line) = notice(&newest, VERSION) {
+        if let Some(line) = notice(&newest, VERSION, &update_command(std::env::current_exe().ok().as_deref())) {
             let pen = Pen::stderr();
             let line = match line.split_once("Run: ") {
                 Some((said, cmd)) if pen.color => format!("{}{} {}", pen.dim(said), pen.dim("Run:"), pen.bold(cmd)),
@@ -452,9 +479,28 @@ mod tests {
 
     #[test]
     fn the_notice_names_both_versions() {
-        assert_eq!(notice("0.3.0", "0.2.0").as_deref(), Some("puz 0.3.0 is out (you have 0.2.0). Run: puz update"));
-        assert_eq!(notice("0.2.0", "0.2.0"), None);
-        assert_eq!(notice("", "0.2.0"), None);
-        assert_eq!(notice("<html>", "0.2.0"), None);
+        assert_eq!(notice("0.3.0", "0.2.0", "puz update").as_deref(), Some("puz 0.3.0 is out (you have 0.2.0). Run: puz update"));
+        assert_eq!(notice("0.2.0", "0.2.0", "puz update"), None);
+        assert_eq!(notice("", "0.2.0", "puz update"), None);
+        assert_eq!(notice("<html>", "0.2.0", "puz update"), None);
+    }
+
+    #[test]
+    fn an_npm_install_is_updated_with_npm() {
+        let global = Path::new("/usr/local/lib/node_modules/@swords-cx/puz-darwin-arm64/bin/puz");
+        assert_eq!(npm_package(global).as_deref(), Some("@swords-cx/puz"));
+        assert_eq!(update_command(Some(global)), "npm i -g @swords-cx/puz@latest");
+        let npx = Path::new("/home/a/.npm/_npx/1a2b/node_modules/@other/puz-linux-x64/bin/puz");
+        assert_eq!(npm_package(npx).as_deref(), Some("@other/puz"));
+        let pnpm = Path::new("/p/node_modules/.pnpm/@swords+puz-linux-x64@0.15.0/node_modules/@swords/puz-linux-x64/bin/puz");
+        assert_eq!(npm_package(pnpm).as_deref(), Some("@swords/puz"));
+        assert_eq!(npm_package(Path::new("/p/node_modules/puz-win32-x64/bin/puz.exe")).as_deref(), Some("puz"));
+        let own = Path::new("/home/a/.local/bin/puz");
+        assert_eq!(npm_package(own), None);
+        assert_eq!(update_command(Some(own)), "puz update");
+        assert_eq!(update_command(None), "puz update");
+        assert_eq!(npm_package(Path::new("/x/node_modules")), None);
+        let line = notice("0.3.0", "0.2.0", &update_command(Some(global))).unwrap();
+        assert!(line.ends_with("Run: npm i -g @swords-cx/puz@latest"));
     }
 }
