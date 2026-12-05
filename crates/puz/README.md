@@ -89,7 +89,7 @@ Slots can be `41a`, `17d`, or `5,7,across`. A square is `x,y`: column, then row,
 | `puz set PUZZLE [--title] [--author] [--copyright] [--notes TEXT\|-] [--symmetry] [--target PAPER] [--json]` | Set details. `--notes` is the constructor's note: plain text, line breaks kept, up to 1,000 characters, optional; `-` reads stdin and `""` removes it. It goes in the .puz notepad and the .jpz description, and Swords shows it under the grid. `--target` names the paper whose rules `puz stats` checks (`auto` clears it). |
 | `puz place PUZZLE 41a WORD` | Write a word. `.` clears a square, `_` keeps it (`BE_R`), `[STAR]` puts a rebus in one square (`[STAR]FISH`). |
 | `puz clear PUZZLE 41a` / `puz clear PUZZLE --all` | Clear letters. |
-| `puz clue PUZZLE 41a "Text" [--json]` | Set a clue. `""` removes it. The clue is stored under the answer, so it follows the word. |
+| `puz clue PUZZLE 41a ["Text"] [--link SLOT]... [--unlink] [--json]` | Set a clue. `""` removes it. The clue is stored under the answer, so it follows the word. `--link 17A` links it to another clue (a cross-reference like "See 17-Across"), so the number in the text stays right when the grid renumbers; repeat it for more links. `--unlink` removes the links. Leave out the text to change only the links. |
 | `puz clues PUZZLE FILE [--json]` | Set many clues from `{"41a": "Text", ...}`: a file, `-` for stdin, or the JSON itself. |
 | `puz clues PUZZLE [--unused] [--json]` | List every answer and its clue. `--unused` lists stored clues no answer shows now (the word was changed or removed). |
 | `puz resize PUZZLE [WxH] [--top N] [--bottom N] [--left N] [--right N] [--anchor A] [--json]` | Make the grid bigger or smaller (2 to 40 a side). Give a new size with an anchor (`center` by default; `top-left`, `bottom`, ...), or rows and columns to add on each edge (a negative number removes them). New squares are empty. Marks, locks and clues move with their squares. Removing a locked square fails. |
@@ -131,7 +131,7 @@ The fill commands work on one puzzle file. They need a word list (see below); `c
 | `puz fill PUZZLE [--timeout S] [--variant N] [--write]` | Fill the empty squares with the raw engine. On failure, show where the grid is stuck. |
 | `puz autofill PUZZLE [--seconds S] [--relax-to N] [--no-blocks] [--write]` | Fill with good words, then work on the weak spots. Use this one to fill. |
 | `puz check PUZZLE [--threshold N]` | Count the words that fit each answer, given its crossings. Fast, no search. |
-| `puz status PUZZLE [--timeout S]` | Is the grid fillable? Searches for one full fill and writes nothing. |
+| `puz status PUZZLE [--timeout S]` | Is the grid fillable? Searches for one full fill and writes nothing. It also prints the grid's flexibility: an estimate of how much room the empty squares have (roomy, tight or overconstrained; below 1 means the grid probably has no fill). |
 | `puz viable PUZZLE SLOT [--limit N] [--fills]` | Which words in an answer can be part of a full fill. |
 | `puz find-spot PUZZLE WORD` | Every answer a word fits, and whether the grid still fills with it there. |
 | `puz candidates PUZZLE SLOT [--limit N]` | Words that fit an answer (41a, 17d or 5,7,across). |

@@ -9,7 +9,7 @@ members = ["crates/puz-core", "crates/puz-fill", "crates/puz", "crates/swords"]
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
