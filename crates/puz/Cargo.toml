@@ -22,12 +22,16 @@ pdf = ["puz-core/pdf"]
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-puz-core = { version = "0.15.1", path = "../puz-core", default-features = false, features = ["swords"] }
+puz-core = { version = "0.16.0", path = "../puz-core", default-features = false, features = ["swords"] }
 serde.workspace = true
 serde_json.workspace = true
-swords-fill = { version = "0.15.1", path = "../swords-fill" }
+swords-fill = { version = "0.16.0", path = "../swords-fill" }
 # Downloads the word list (`puz wordlist install`).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # SHA-256 for `puz update` (already in the build through rustls).
 ring = { version = "0.17", default-features = false }
 swords-client = { version = "0.5.0", path = "../swords" }
+# Native engines for puz autofill --engine. Keep them out of the browser.
+orca-core = { git = "https://github.com/rainjacket/orca-solver", rev = "7ae0dd324b3d351f3ebb297db312e4757c3f668e" }
+orca-solver = { git = "https://github.com/rainjacket/orca-solver", rev = "7ae0dd324b3d351f3ebb297db312e4757c3f668e" }
+ingrid-upstream = { package = "ingrid_core", version = "=2.0.0" }

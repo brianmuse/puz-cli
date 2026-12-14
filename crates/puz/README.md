@@ -139,7 +139,7 @@ The fill commands use [Swords Fill](../swords-fill) and work on one puzzle file.
 |---|---|
 | `puz fill PUZZLE [--timeout S] [--variant N] [--write]` | Fill the empty squares with the raw engine. On failure, show where the grid is stuck. |
 | `puz fill PUZZLE --trace [--variant N] [--json]` | Show how the search thinks. It runs the letter-branching search with seed N and prints its first 200 events in order: the square chosen, the letter tried, the words each crossing answer lost, each dead end and step back, and the fill. The same seed gives the same trace. It writes nothing. |
-| `puz autofill PUZZLE [--seconds S] [--relax-to N] [--no-blocks] [--write]` | Fill with good words, then work on the weak spots. Use this one to fill. |
+| `puz autofill PUZZLE [--engine NAME] [--seconds S] [--relax-to N] [--no-blocks] [--write]` | Preview a fill with Swords (default), Orca or Ingrid. See [Choosing an engine](#choosing-an-engine). |
 | `puz check PUZZLE [--threshold N]` | Count the words that fit each answer, given its crossings. Fast, no search. |
 | `puz status PUZZLE [--timeout S]` | Is the grid fillable? Searches for one full fill and writes nothing. It also prints the grid's flexibility: an estimate of how much room the empty squares have (roomy, tight or overconstrained; below 1 means the grid probably has no fill). |
 | `puz regions PUZZLE [--why] [--seconds S] [--no-check]` | The room map. Splits the grid into regions that meet at only a few answers (border answers), and lists them toughest first with their room: the estimated fills per empty square (under 1.20 is tough). Then checks, region by region, whether the grid can be filled, and names a region with no fill and the answers that block it. `--why` explains each trouble area and, when the grid has no fill, names the black squares that add the most room. Black squares set the regions, not letters, so they stay put while you fill. |
@@ -155,6 +155,22 @@ The fill commands use [Swords Fill](../swords-fill) and work on one puzzle file.
 | `puz green-paint PUZZLE` | Multiword answers that may not be a real phrase (GREENPAINT). |
 | `puz collisions [PATH ...] [--recursive]` | Answers that repeat across puzzle files or folders. |
 | `puz words [ban\|like\|forget\|check WORD ...]` | Your banned words (never in new fill) and liked words (always allowed). Kept in `words.json` beside your profile. |
+
+### Choosing an engine
+
+```sh
+puz autofill puzzle.json --engine swords
+puz autofill puzzle.json --engine orca
+puz autofill puzzle.json --engine ingrid
+```
+
+All three engines run locally in the same executable. They use the active word lists, preserve supplied letters, respect banned words and accept `--seconds`, `--min-score`, `--max-shared-substring`, `--write` and `--json`. Omit `--write` for a preview. For an Across Lite `.puz`, edits go to a new `.ipuz` beside the original.
+
+- [Swords Fill](../swords-fill) is the default. It can improve weak answers after the first fill, relax score limits and suggest block changes.
+- [Orca](https://github.com/rainjacket/orca-solver/tree/7ae0dd324b3d351f3ebb297db312e4757c3f668e) by John Hawksley searches by letter. Entries must have at least three letters.
+- [Ingrid Core](https://crates.io/crates/ingrid_core/2.0.0) by Ryan Fitzgerald searches by word. Selecting Ingrid uses the upstream library.
+
+Orca and Ingrid run a single search and return the first fill at the requested minimum score (default 50). Use `--min-score 40` to allow lower scores. Only Swords uses `--relax-to` and tests block changes. Use Swords for grids with bars or rebus cells. The JSON result names the selected engine. A timeout leaves the puzzle unchanged.
 
 ### The word list
 

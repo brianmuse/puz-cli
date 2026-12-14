@@ -49,7 +49,7 @@ H E L L O
 ```
 
 - **One puzzle, one file.** A puzzle is a plain JSON file. Every command reads or changes one file. No account, no server.
-- **Fill a grid.** `puz autofill` uses [Swords Fill](crates/swords-fill) to fill the grid and improve weak entries. Use `puz regions` to inspect difficult areas and `puz lists` to manage personal word lists.
+- **Fill a grid.** `puz autofill` uses [Swords Fill](crates/swords-fill) by default. [Choose a search engine](crates/puz/README.md#choosing-an-engine) with `--engine swords`, `--engine orca` or `--engine ingrid`. Use `puz regions` to inspect difficult areas and `puz lists` to manage personal word lists.
 - **Every common format.** Import Across Lite `.puz`. Export `.puz`, `.jpz`, a PNG, a printable PDF, or a newspaper submission PDF.
 - **Publish in one command.** `puz publish` puts a finished puzzle on [swords.cx](https://swords.cx) and prints a link to solve it in the browser, on any device.
 - **Built for scripts and AI agents.** Commands that report results take `--json`.
@@ -173,7 +173,7 @@ A tag starts the release. GitHub Actions (`.github/workflows/release.yml`) build
 
 ## License
 
-Run `puz licenses` for the [Ingrid Core license](vendor/ingrid_core/LICENSE) included in the executable.
+Run `puz licenses` for the [Ingrid Core](vendor/ingrid_core/LICENSE) and [Orca](crates/puz/LICENSE-ORCA) license notices included in the executable.
 
 Licensed under either of
 

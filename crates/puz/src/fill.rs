@@ -1,6 +1,8 @@
 //! The fill commands: fill, autofill, checks, candidates, patterns and word quality, on one puzzle
 //! file, with Swords Fill. They need a word list (`puz wordlist`).
 
+mod engines;
+use engines::Solver;
 use crate::wordlist;
 use crate::Ctx;
 use anyhow::{bail, Result};
@@ -227,12 +229,15 @@ pub enum Cmd {
     /// Preview the result and suggested block changes, or use --write to save the fill.
     Autofill {
         puzzle: String,
+        /// Choose a search engine. Orca and Ingrid return their first fill without Swords repair or block suggestions.
+        #[arg(long = "engine", value_enum, default_value_t = Solver::Swords)]
+        solver: Solver,
         /// Total seconds
         #[arg(long, default_value_t = 60)]
         seconds: u64,
-        /// Lowest word-list score allowed where the grid needs weaker words
-        #[arg(long, default_value_t = 40)]
-        relax_to: u16,
+        /// Swords only. Lowest score where the grid needs weaker words [default: 40]
+        #[arg(long)]
+        relax_to: Option<u16>,
         /// Don't test black-square changes. They run after the fill, with their own time
         /// (30% of --seconds, 2-20s), so the fill itself gets all of --seconds
         #[arg(long)]
@@ -786,25 +791,35 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
             eprintln!("Wrote fill to {}", file.display());
         }
     }
-    Cmd::Autofill { puzzle, seconds, relax_to, no_blocks, write, engine } => {
+    Cmd::Autofill { puzzle, solver, seconds, relax_to, no_blocks, write, engine } => {
         let (mut p, file) = ctx.load(&puzzle)?;
-        let ao = autofill::AutofillOptions { seconds: Duration::from_secs(seconds), relax_to, first_only: false, starts: 4, seed_base: 0, search: Default::default() };
-        let mut r = autofill::run(&p, &engine.options(), &ao)?;
-        // Black-square tests run after the fill, with their own time, so the fill gets all of --seconds.
-        if !no_blocks {
-            autofill::add_block_fixes(&p, &engine.options(), &mut r, relax_to, autofill::block_fix_time(ao.seconds))?;
-        }
+        let budget = Duration::from_secs(seconds);
+        let options = engine.options();
+        let r = if solver == Solver::Swords {
+            let relax_to = relax_to.unwrap_or(40);
+            let ao = autofill::AutofillOptions { seconds: budget, relax_to, first_only: false, starts: 4, seed_base: 0, search: Default::default() };
+            let mut report = autofill::run(&p, &options, &ao)?;
+            if !no_blocks {
+                autofill::add_block_fixes(&p, &options, &mut report, relax_to, autofill::block_fix_time(budget))?;
+            }
+            report
+        } else {
+            if relax_to.is_some() {
+                bail!("--relax-to is specific to Swords. Use --min-score for Orca or Ingrid.");
+            }
+            engines::run(solver, &p, options, budget)?
+        };
         if engine.json {
-            print_json(&r)?;
+            let mut data = serde_json::to_value(&r)?;
+            data["engine"] = serde_json::to_value(solver)?;
+            print_json(&data)?;
         } else {
             print!("{}", autofill::render(&r));
         }
-        if write
-            && let Some(g) = r.grid
-        {
+        if write && let Some(g) = r.grid {
             edit::set_grid(&mut p, g)?;
-            p.save(&file)?;
-            eprintln!("Wrote fill to {}", file.display());
+            let saved = p.save_edit(&file)?;
+            eprintln!("Wrote fill to {}", saved.display());
         }
     }
     Cmd::Words { action, json } => {

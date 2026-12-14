@@ -839,6 +839,16 @@ fn report(p: &Puzzle, open: &HashSet<String>, best: Option<Scored>, steps: Vec<S
     }
 }
 
+/// Score a host engine's first fill using the same output and word-quality
+/// rules as Swords. The host validates the grid before calling this function.
+pub fn first_fill_report(p: &Puzzle, name: &str, grid: Option<Vec<String>>, exhausted: bool, start: Instant) -> AutofillReport {
+    let first = grid.as_ref().map(|_| start.elapsed().as_secs_f32());
+    let open = open_keys(p);
+    let best = grid.map(|rows| score(p, &open, &rows));
+    let steps = vec![format!("{name} · first fill")];
+    report(p, &open, best, steps, start, first, None, exhausted, None)
+}
+
 // ---------------------------------------------------------------- fill fast, then repair
 
 /// One goal of the first fill: a quality floor for every new answer, or (None) the whole list with

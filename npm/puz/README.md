@@ -18,6 +18,8 @@ There are builds for macOS (Apple silicon and Intel), Linux (x64 and arm64) and 
 
 The [Swords Fill engine](https://github.com/brianmuse/puz-cli/tree/main/crates/swords-fill) runs locally. Try `puz autofill puzzle.json` to preview a fill, `puz regions puzzle.json --why` to inspect the grid, or `puz lists` to manage additional word lists.
 
+Swords is the default. Add `--engine orca` or `--engine ingrid` to get the first fill from [Orca or Ingrid Core](https://github.com/brianmuse/puz-cli/tree/main/crates/puz#choosing-an-engine). Both are included.
+
 [Autofill paper](https://swords.cx/autofill) · [Benchmarks](https://swords.cx/benchmark)
 
 ## Update

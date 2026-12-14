@@ -560,7 +560,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: wordlist::Cmd,
     },
-    /// Show the puz license choices and the Ingrid Core notice
+    /// Show the puz license choices and the Ingrid Core and Orca notices
     Licenses,
     /// Manage word lists interactively, install downloads, or import your own files.
     /// In scripts, show installed lists, credits and scoring scales.
@@ -1235,6 +1235,7 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Cmd::Licenses => {
             println!("puz is available under MIT or Apache-2.0.\n\nIngrid Core\n{}", include_str!("../../../vendor/ingrid_core/LICENSE"));
+            println!("Orca\n{}", include_str!("../LICENSE-ORCA"));
         }
         Cmd::Wordlist { cmd } => wordlist::run(cmd)?,
         Cmd::Lists { cmd: None, json } => lists::show(json)?,
