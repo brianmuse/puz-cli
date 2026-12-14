@@ -166,7 +166,7 @@ fn latin1(s: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Across Lite .puz (version 1.3). Empty squares are written as 'X' in the solution.
+/// Across Lite .puz (version 1.3). Use the reader's '-' for unfinished squares, preserving real Xs.
 pub fn to_puz(p: &Puzzle) -> Result<Vec<u8>> {
     let (w, h) = (p.width(), p.height());
     if w > 255 || h > 255 {
@@ -179,7 +179,7 @@ pub fn to_puz(p: &Puzzle) -> Result<Vec<u8>> {
             let c = p.cell(x, y);
             sol.push(match c {
                 '#' => b'.',
-                '.' => b'X',
+                '.' => b'-',
                 c => c.to_ascii_uppercase() as u8,
             });
             fill.push(if c == '#' { b'.' } else { b'-' });
@@ -288,6 +288,9 @@ pub fn from_puz_with_clues(bytes: &[u8]) -> Result<(Puzzle, Vec<String>)> {
         bail!("not a .puz file");
     }
     let (w, h) = (bytes[0x2C] as usize, bytes[0x2D] as usize);
+    if w == 0 || h == 0 {
+        bail!("empty .puz grid");
+    }
     let n_clues = u16::from_le_bytes([bytes[0x2E], bytes[0x2F]]) as usize;
     let mut i = 0x34;
     if bytes.len() < i + 2 * w * h {
@@ -387,6 +390,16 @@ mod tests {
         p.bars.insert("0,1".into(), vec![RIGHT.into()]);
         p.sprites.insert("2,1".into(), crate::puzzle::Sprite { emoji: Some("⭐".into()), ..Default::default() });
         p
+    }
+
+    #[test]
+    fn puz_preserves_unfinished_squares_and_literal_x() {
+        let mut p = Puzzle::blank("Draft", 3, 3, "none");
+        p.grid = vec!["X..".into(), ".#.".into(), "..X".into()];
+        let mut bytes = to_puz(&p).unwrap();
+        assert_eq!(from_puz(&bytes).unwrap().grid, p.grid);
+        bytes[0x2C] = 0;
+        assert!(from_puz(&bytes).is_err());
     }
 
     #[test]

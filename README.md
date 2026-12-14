@@ -92,6 +92,15 @@ There are builds for macOS (Apple silicon and Intel), Linux (x64 and arm64) and 
 
 ## Try it
 
+With a word list installed, try a 5×5 in an empty folder.
+
+```sh
+puz new Puzzle --size 5x5
+puz autofill puzzle.json --seconds 5
+```
+
+This previews a fill. Add `--write` to save the next one. You can also open an existing `.ipuz` or `.puz` file. For `.puz` input, edits go into a separate `.ipuz` file.
+
 `puz` comes with a small puzzle. Publish it and open the link:
 
 ```console

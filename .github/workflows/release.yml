@@ -32,7 +32,8 @@ jobs:
 
   build-macos:
     needs: check-version
-    runs-on: macos-latest
+    # Build both architectures on Intel so an arm64 runner shortage cannot block all downloads.
+    runs-on: macos-26-intel
     strategy:
       matrix:
         include:

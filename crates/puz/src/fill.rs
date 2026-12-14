@@ -223,10 +223,10 @@ pub enum Cmd {
         #[command(flatten)]
         engine: EngineArgs,
     },
-    /// Fill the grid with Swords Fill and improve weak entries.
+    /// Preview a fill with Swords Fill (default), Orca or Ingrid. Add --write to save.
     ///
-    /// Keep supplied letters fixed. Use your banned and liked words (`puz words`).
-    /// Preview the result and suggested block changes, or use --write to save the fill.
+    /// Keep supplied letters fixed and respect your banned and liked words (`puz words`).
+    /// Swords improves weak entries after the first fill. Try --seconds 5 for a quick preview.
     Autofill {
         puzzle: String,
         /// Choose a search engine. Orca and Ingrid return their first fill without Swords repair or block suggestions.
@@ -242,7 +242,7 @@ pub enum Cmd {
         /// (30% of --seconds, 2-20s), so the fill itself gets all of --seconds
         #[arg(long)]
         no_blocks: bool,
-        /// Write the fill into the puzzle file
+        /// Save the fill. For .puz input, write a separate .ipuz file
         #[arg(long)]
         write: bool,
         #[command(flatten)]
@@ -795,6 +795,10 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
         let (mut p, file) = ctx.load(&puzzle)?;
         let budget = Duration::from_secs(seconds);
         let options = engine.options();
+        let interactive = !engine.json && std::io::IsTerminal::is_terminal(&std::io::stderr());
+        if interactive {
+            eprintln!("{solver:?} is searching with a {seconds} s budget…");
+        }
         let r = if solver == Solver::Swords {
             let relax_to = relax_to.unwrap_or(40);
             let ao = autofill::AutofillOptions { seconds: budget, relax_to, first_only: false, starts: 4, seed_base: 0, search: Default::default() };
@@ -815,6 +819,9 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
             print_json(&data)?;
         } else {
             print!("{}", autofill::render(&r));
+            if interactive && !write && r.grid.is_some() {
+                eprintln!("Preview only. Add --write to save the next fill.");
+            }
         }
         if write && let Some(g) = r.grid {
             edit::set_grid(&mut p, g)?;

@@ -177,7 +177,7 @@ Orca and Ingrid run a single search and return the first fill at the requested m
 puz has no word list built in. The fill commands use [Spread the Word(list)](https://www.spreadthewordlist.com) by Brooke Husic and Enrique Henestroza Anguiano, downloaded straight from its site (about 4 MB). It is licensed [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): free for non-commercial use, with credit.
 
 - The install script asks: "Install the Spread the Wordlist word list (about 4 MB download, CC BY-NC-SA)? [Y/n]". So does `puz update` when no list is installed. Each asks only at a terminal; otherwise it says how to install the list later.
-- A fill command that finds no list asks the same question at a terminal. If you say no, or there is no terminal, it stops with: "This needs a word list. Run `puz wordlist install`." Add `--yes` (`-y`) to download without asking.
+- A fill command that finds no list asks the same question at a terminal. If you say no, or there is no terminal, it stops with: "Choose a word list with `puz lists install` or add your own with `puz lists add FILE`." Add `--yes` (`-y`) to download without asking.
 - `puz wordlist install` downloads it (asking for it by name is the yes). `puz wordlist update` downloads it again. `puz wordlist status [--json]` shows the file, size, number of entries and download date. `puz wordlist remove` deletes it.
 - `puz wordlist use FILE` uses your own list (one `word;score` per line, score 0 to 100) in place of the download. puz reads the file where it is. `puz wordlist remove` goes back to the download.
 - The list lives in the puz data folder: `$PUZ_DATA_DIR`, else `$XDG_DATA_HOME/puz`, else `~/.local/share/puz` (`%LOCALAPPDATA%\puz` on Windows).

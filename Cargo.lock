@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "puz-cli"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "puz-core"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "pdf-writer",
@@ -1274,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "swords-fill"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "ingrid_core 2.0.0",

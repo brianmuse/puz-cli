@@ -212,7 +212,7 @@ pub fn run(cmd: Cmd, json: bool) -> Result<()> {
                 };
                 println!("Removed {}.{again}\n", l.name);
                 if left.is_empty() && s.base.is_none() {
-                    println!("There is no word list left. Run `puz wordlist install` to get one.\n");
+                    println!("No word lists left. Choose one with `puz lists install`.\n");
                 }
             }
         }

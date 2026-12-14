@@ -55,6 +55,14 @@ fn engines_fill_the_same_constrained_grid() {
         assert_eq!(saved.grid, ["ABC", "DEF", "GHI"]);
         fs::write(root.join("puzzle.json"), input).unwrap();
     }
+    // Export an unfinished grid, reopen it, and keep the source intact on all three edits.
+    run(&["export", "puzzle.json", "--format", "puz", "--out", "draft.puz"]);
+    let original = fs::read(root.join("draft.puz")).unwrap();
+    for (engine, file) in [("orca", "draft.ipuz"), ("ingrid", "draft-2.ipuz"), ("swords", "draft-3.ipuz")] {
+        run(&["autofill", "draft.puz", "--engine", engine, "--seconds", "2", "--no-blocks", "--write"]);
+        assert_eq!(puz_core::puzzle::Puzzle::load(&root.join(file)).unwrap().grid, ["ABC", "DEF", "GHI"]);
+        assert_eq!(fs::read(root.join("draft.puz")).unwrap(), original);
+    }
     let notices = run(&["licenses"]);
     assert!(notices.contains("John Hawksley") && notices.contains("Ryan Fitzgerald"));
     fs::remove_dir_all(root).unwrap();

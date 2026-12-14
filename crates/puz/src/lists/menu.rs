@@ -58,7 +58,7 @@ pub(super) fn install(person: &mut dyn Ask, s: &Store, json: bool) -> Result<()>
         person.tell("puz lists install <spreadtheword|nediger|kugelman|all>");
         return Ok(());
     }
-    while let Some(input) = choice(person, "Which lists?", "Enter numbers (1 3), names, or all. Press Enter to cancel.") {
+    while let Some(input) = choice(person, "Which lists?", "Type 1, 2 or 3, combine numbers (1 3), or type all. Press Enter to skip.") {
         match picks(&input) {
             Ok(names) => return catalog::sync(s, &names, false, false),
             Err(e) => person.tell(&e.to_string()),

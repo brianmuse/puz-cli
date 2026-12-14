@@ -14,7 +14,7 @@ pub const URL: &str = "https://www.spreadthewordlist.com/downloads/spreadtheword
 /// The question asked before a download.
 pub const QUESTION: &str = "Install the Spread the Word(list) word list (about 4 MB, free for non-commercial use)?";
 /// Said when a command needs a list and none is installed.
-pub const NEEDED: &str = "This needs a word list. Run `puz wordlist install`.";
+pub const NEEDED: &str = "Choose a word list with `puz lists install` or add your own with `puz lists add FILE`.";
 /// The credit, shown once on install.
 pub const CREDIT: &str = "Word list: Spread the Word(list), https://www.spreadthewordlist.com\n\
 Licensed CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/): free for non-commercial use, with credit.";
@@ -335,7 +335,7 @@ pub fn offer() {
     if find().is_some() || !crate::lists::extra_on().is_empty() {
         return;
     }
-    let later = "Skipped the word list. The fill commands need it; install it later with: puz wordlist install";
+    let later = "Skipped the download. Run `puz lists install` to choose word lists later.";
     if !can_ask() {
         eprintln!("{later}");
         return;

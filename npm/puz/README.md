@@ -10,7 +10,14 @@ npm i -g {{name}} && puz setup && puz lists install
 
 `puz setup` asks your name (the author of your puzzles) and, if you like, an email. `puz lists install` lets you choose Spread the Word(list), Nediger, Kugelman or all three. Use `puz lists` to manage them and `puz lists update` to refresh downloads.
 
-Then try `puz publish hello-world.puz`: a small puzzle, with a link anyone can solve.
+With a word list installed, try a 5×5 in an empty folder.
+
+```sh
+puz new Puzzle --size 5x5
+puz autofill puzzle.json --seconds 5
+```
+
+This previews a fill. Add `--write` to save the next one. You can also open an existing `.ipuz` or `.puz` file. For `.puz` input, edits go into a separate `.ipuz` file.
 
 There are builds for macOS (Apple silicon and Intel), Linux (x64 and arm64) and Windows (x64). npm installs only the one for your computer, from a package like `{{name}}-darwin-arm64`. Nothing downloads at install time, and there is no install script.
 

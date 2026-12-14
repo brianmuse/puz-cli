@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 /// next save. Every command reads or changes one file and needs nothing else: no account, no
 /// server. PUZZLE is a file path (my-puzzle.json).
 ///
-/// Swords Fill powers the crossword fill commands. Run `puz lists install` to choose word
-/// lists or `puz lists add FILE` to supply your own.
+/// Autofill uses Swords Fill by default. Choose Orca or Ingrid with --engine.
+/// Run `puz lists install` to choose word lists or `puz lists add FILE` to supply your own.
 ///
 /// If you keep your puzzles in one folder, name it with --library or $PUZ_LIBRARY. PUZZLE may
 /// then also be a name inside that folder: "my-puzzle" or "drafts/my-puzzle.json".
@@ -884,7 +884,9 @@ Start here:
 
 Fill the grid:
   puz lists install                      Choose word lists
-  puz autofill my-puzzle.json            Fill the grid with Swords Fill
+  puz new Puzzle --size 5x5              Make a small grid (puzzle.json)
+  puz autofill puzzle.json --seconds 5   Preview a fill with Swords Fill
+  puz help autofill                      Choose an engine or save a fill
 
 Every command:      puz help
 One command:        puz help place
