@@ -6,12 +6,24 @@ use std::ffi::OsString;
 use std::fmt::Debug;
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
+
+/// puz: a fast hash map for the word list's string and word-id maps (start-up speed).
+pub type FastMap<K, V> = HashMap<K, V, rustc_hash::FxBuildHasher>;
 use std::io::Read;
 use std::{fmt, fs, io, mem};
 use unicode_categories::UnicodeCategories;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::dupe_index::{AnyDupeIndex, BoxedDupeIndex, DupeIndex};
+use crate::dupe_index::{AnyDupeIndex, BoxedDupeIndex, DupeIndex, FastDupeIndex};
+
+/// puz: build the shared-substring index with `FastDupeIndex` in one pass after the words load.
+/// False: Ingrid's `DupeIndex`, one word at a time.
+pub const FAST_DUPES: bool = true;
+
+/// puz: `FAST_DUPES`, unless a timing test turns it off (`util::startup_off`).
+fn fast_dupes() -> bool {
+    FAST_DUPES && !crate::util::startup_off("fast_dupes")
+}
 use crate::types::{GlobalWordId, GlyphId, WordId};
 use crate::MAX_SLOT_LENGTH;
 
@@ -32,6 +44,20 @@ lazy_static! {
             .flat_map(|(chars_str, score)| chars_str.chars().map(|char| (char, *score)))
             .collect()
     };
+}
+
+/// `LETTER_POINTS` as a match (no hash lookup per letter while loading).
+fn letter_points(c: char) -> u16 {
+    match c {
+        'a' | 'e' | 'i' | 'l' | 'n' | 'o' | 'r' | 's' | 't' | 'u' => 1,
+        'd' | 'g' => 2,
+        'b' | 'c' | 'm' | 'p' => 3,
+        'f' | 'h' | 'v' | 'w' | 'y' => 4,
+        'k' => 5,
+        'j' | 'x' => 8,
+        'q' | 'z' => 10,
+        _ => 3,
+    }
 }
 
 /// A struct representing a word in the word list.
@@ -71,6 +97,15 @@ pub struct Word {
 /// use in the actual fill engine.
 #[must_use]
 pub fn normalize_word(canonical: &str, settings: &Option<NormalizationSettings>) -> String {
+    // puz: ASCII needs no Unicode normalization (NFC and NFD leave it as it is).
+    if canonical.is_ascii() {
+        let strip = settings.as_ref().is_some_and(|s| s.strip_punctuation);
+        return canonical
+            .bytes()
+            .filter(|b| if strip { b.is_ascii_alphanumeric() } else { !b.is_ascii_whitespace() })
+            .map(|b| b.to_ascii_lowercase() as char)
+            .collect();
+    }
     let normalized = canonical.to_lowercase();
 
     let normalized = if settings.as_ref().is_some_and(|s| s.convert_diacritics) {
@@ -115,7 +150,37 @@ impl fmt::Display for WordListError {
 pub enum WordListSourceConfigProvider {
     Memory { words: Vec<(String, u16)> },
     File { path: OsString },
-    FileContents { contents: &'static str },
+    FileContents { contents: SourceText },
+}
+
+/// The text of a `FileContents` source: a static string, or shared text that drops with the
+/// last word list (and caller) that holds it.
+#[derive(Clone)]
+pub enum SourceText {
+    Static(&'static str),
+    Shared(std::sync::Arc<dyn AsRef<str> + Send + Sync>),
+}
+
+impl std::ops::Deref for SourceText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            SourceText::Static(s) => s,
+            SourceText::Shared(s) => (**s).as_ref(),
+        }
+    }
+}
+
+impl From<&'static str> for SourceText {
+    fn from(s: &'static str) -> Self {
+        SourceText::Static(s)
+    }
+}
+
+impl Debug for SourceText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SourceText({} bytes)", self.len())
+    }
 }
 
 #[derive(Debug, Clone, Hash)]
@@ -173,9 +238,13 @@ pub struct WordListSourceState {
     pub id: String,
     pub entries: Vec<RawWordListEntry>,
     pub fingerprint: Option<u64>,
-    pub index: HashMap<String, usize>,
+    pub index: FastMap<String, usize>,
     pub errors: Vec<WordListError>,
     pub pending_updates: HashMap<String, PendingWordListUpdate>,
+    /// puz: with a length filter (`WordList::length_mask`), the letters of every word of at most
+    /// the list's max length, in order of first use, so the filtered list numbers its glyphs as
+    /// the unfiltered one does. Empty without a filter.
+    pub glyph_order: Vec<char>,
 }
 
 impl Debug for WordListSourceState {
@@ -214,7 +283,7 @@ pub type WordListSourceStates = HashMap<String, WordListSourceState>;
 
 /// A single word list entry.
 #[allow(dead_code)]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RawWordListEntry {
     pub length: usize,
     pub normalized: String,
@@ -225,44 +294,102 @@ pub struct RawWordListEntry {
 fn parse_word_list_file_contents(
     file_contents: &str,
     normalization: &Option<NormalizationSettings>,
-    index: &mut HashMap<String, usize>,
+    index: &mut FastMap<String, usize>,
     errors: &mut Vec<WordListError>,
+    filter: &LengthFilter,
+    glyph_order: &mut Vec<char>,
 ) -> Vec<RawWordListEntry> {
-    let mut entries = Vec::with_capacity(file_contents.lines().count());
+    // puz: room for about every line (a line is 10+ bytes in practice) with no extra pass to
+    // count them, and no rehashing while loading.
+    let lines = file_contents.len() / 10;
+    let mut entries = Vec::with_capacity(lines);
+    index.reserve(lines);
+    // puz: one search of the whole text for the replacement character, not one per word.
+    let any_invalid = file_contents.contains('�');
+    let strip = normalization.as_ref().is_some_and(|s| s.strip_punctuation);
+    let kept = |b: &u8| if strip { b.is_ascii_alphanumeric() } else { !b.is_ascii_whitespace() };
+    // puz: ASCII letters already in `glyph_order` (so noting a word's letters is one table look-up
+    // per letter, not a search of the order).
+    let mut noted = [false; 128];
 
     for line in file_contents.lines() {
         if errors.len() > 100 {
             break;
         }
 
-        let line_parts: Vec<_> = line.split(';').collect();
+        // puz: the score field is found only for a word that stays.
+        let (word_part, rest) = match line.split_once(';') {
+            Some((w, rest)) => (w, Some(rest)),
+            None => (line, None),
+        };
 
-        if line_parts[0].chars().any(|c| c == '�') {
-            errors.push(WordListError::InvalidWord(line_parts[0].into()));
+        if any_invalid && word_part.contains('�') {
+            errors.push(WordListError::InvalidWord(word_part.into()));
             continue;
         }
 
-        let canonical = line_parts[0].trim().to_string();
-        let normalized = normalize_word(&canonical, normalization);
+        let trimmed = word_part.trim();
+        let ascii = trimmed.is_ascii();
+        // puz: with a length filter, skip a word of another length before building any string
+        // (only its new letters are noted, for the glyph order).
+        if filter.on() && ascii {
+            // One pass for the length and whether any letter is new; a second only for a word
+            // with a new letter (rare once the common letters are in).
+            let (mut len, mut new_letter) = (0, false);
+            for b in trimmed.bytes() {
+                if kept(&b) {
+                    len += 1;
+                    new_letter |= !noted[b.to_ascii_lowercase() as usize];
+                }
+            }
+            if len == 0 {
+                continue;
+            }
+            if new_letter && filter.glyph_max.is_none_or(|m| len <= m) {
+                for b in trimmed.bytes().filter(kept) {
+                    let c = b.to_ascii_lowercase();
+                    if !noted[c as usize] {
+                        noted[c as usize] = true;
+                        if !glyph_order.contains(&(c as char)) {
+                            glyph_order.push(c as char);
+                        }
+                    }
+                }
+            }
+            if !filter.keeps(len) {
+                continue;
+            }
+        }
+        let canonical = trimmed.to_string();
+        // puz: an ASCII word that is already in normalized form (lower case, nothing to drop) is
+        // its own normalized string: a copy, with no pass that rebuilds it a letter at a time.
+        let normalized = if ascii && trimmed.bytes().all(|b| kept(&b) && !b.is_ascii_uppercase()) { canonical.clone() } else { normalize_word(&canonical, normalization) };
         if normalized.is_empty() {
             continue;
+        }
+        if filter.on() && !canonical.is_ascii() {
+            let len = normalized.chars().count();
+            filter.note_glyphs(len, normalized.chars(), glyph_order);
+            if !filter.keeps(len) {
+                continue;
+            }
         }
         if index.contains_key(&normalized) {
             continue;
         }
 
-        let Ok(score) = (if line_parts.len() < 2 {
-            Ok(50)
-        } else {
-            line_parts[1].trim().parse::<u16>()
+        let score_part = rest.map(|r| r.split(';').next().unwrap_or(""));
+        let Ok(score) = (match score_part {
+            None => Ok(50),
+            Some(sp) => sp.trim().parse::<u16>(),
         }) else {
-            errors.push(WordListError::InvalidScore(line_parts[1].into()));
+            errors.push(WordListError::InvalidScore(score_part.unwrap_or("").into()));
             continue;
         };
 
         index.insert(normalized.clone(), entries.len());
         entries.push(RawWordListEntry {
-            length: normalized.chars().count(),
+            length: if normalized.is_ascii() { normalized.len() } else { normalized.chars().count() },
             normalized,
             canonical,
             score,
@@ -280,17 +407,55 @@ fn read_file_tolerating_invalid_encoding(path: &OsString) -> Result<String, io::
 }
 
 pub struct RawWordListContents {
+    pub glyph_order: Vec<char>,
     pub entries: Vec<RawWordListEntry>,
     pub fingerprint: Option<u64>,
-    pub index: HashMap<String, usize>,
+    pub index: FastMap<String, usize>,
     pub errors: Vec<WordListError>,
 }
 
 #[must_use]
 pub fn load_words_from_source(source: &WordListSourceConfig) -> RawWordListContents {
+    load_words_from_source_filtered(source, &LengthFilter::default())
+}
+
+/// puz: a length filter for loading a list: keep only words whose length is in `mask` (bit n =
+/// length n; 0 keeps every length). `glyph_max` is the list's max length: the glyph order counts
+/// the words up to it, as an unfiltered list would.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LengthFilter {
+    pub mask: u64,
+    pub glyph_max: Option<usize>,
+}
+
+impl LengthFilter {
+    fn on(&self) -> bool {
+        self.mask != 0
+    }
+    /// Whether a word of `len` letters stays.
+    #[must_use]
+    pub fn keeps(&self, len: usize) -> bool {
+        self.mask == 0 || (len < 64 && self.mask >> len & 1 == 1)
+    }
+    fn note_glyphs(&self, len: usize, chars: impl Iterator<Item = char>, order: &mut Vec<char>) {
+        if self.glyph_max.is_some_and(|m| len > m) {
+            return;
+        }
+        for c in chars {
+            if !order.contains(&c) {
+                order.push(c);
+            }
+        }
+    }
+}
+
+/// puz: `load_words_from_source` keeping only the lengths `filter` keeps.
+#[must_use]
+pub fn load_words_from_source_filtered(source: &WordListSourceConfig, filter: &LengthFilter) -> RawWordListContents {
     let fingerprint = source.fingerprint();
-    let mut index = HashMap::new();
+    let mut index = FastMap::default();
     let mut errors = vec![];
+    let mut glyph_order = vec![];
 
     let entries = match &source.provider {
         WordListSourceConfigProvider::Memory { words, .. } => {
@@ -300,6 +465,13 @@ pub fn load_words_from_source(source: &WordListSourceConfig) -> RawWordListConte
                 let normalized = normalize_word(&canonical, &source.normalization);
                 if normalized.is_empty() {
                     continue;
+                }
+                if filter.on() {
+                    let len = normalized.chars().count();
+                    filter.note_glyphs(len, normalized.chars(), &mut glyph_order);
+                    if !filter.keeps(len) {
+                        continue;
+                    }
                 }
                 if index.contains_key(&normalized) {
                     continue;
@@ -324,6 +496,8 @@ pub fn load_words_from_source(source: &WordListSourceConfig) -> RawWordListConte
                     &source.normalization,
                     &mut index,
                     &mut errors,
+                    filter,
+                    &mut glyph_order,
                 )
             } else {
                 errors.push(WordListError::InvalidPath(path.to_string_lossy().into()));
@@ -332,11 +506,12 @@ pub fn load_words_from_source(source: &WordListSourceConfig) -> RawWordListConte
         }
 
         WordListSourceConfigProvider::FileContents { contents, .. } => {
-            parse_word_list_file_contents(contents, &source.normalization, &mut index, &mut errors)
+            parse_word_list_file_contents(contents, &source.normalization, &mut index, &mut errors, filter, &mut glyph_order)
         }
     };
 
     RawWordListContents {
+        glyph_order,
         entries,
         fingerprint,
         index,
@@ -350,12 +525,23 @@ pub fn refresh_source(
     source_index: u16,
     source_states: &mut HashMap<String, WordListSourceState>,
 ) {
+    refresh_source_filtered(source, source_index, source_states, &LengthFilter::default());
+}
+
+/// puz: `refresh_source` with a length filter.
+pub fn refresh_source_filtered(
+    source: &WordListSourceConfig,
+    source_index: u16,
+    source_states: &mut HashMap<String, WordListSourceState>,
+    filter: &LengthFilter,
+) {
     let RawWordListContents {
+        glyph_order,
         entries,
         fingerprint,
         index,
         errors,
-    } = load_words_from_source(source);
+    } = load_words_from_source_filtered(source, filter);
 
     let mut new_state = WordListSourceState {
         source_index,
@@ -365,6 +551,7 @@ pub fn refresh_source(
         index,
         errors,
         pending_updates: HashMap::new(),
+        glyph_order,
     };
 
     let old_state = source_states.remove(&new_state.id);
@@ -381,6 +568,16 @@ pub fn refresh_source_if_needed(
     source_index: u16,
     source_states: &mut HashMap<String, WordListSourceState>,
 ) {
+    refresh_source_if_needed_filtered(source, source_index, source_states, &LengthFilter::default());
+}
+
+/// puz: `refresh_source_if_needed` with a length filter.
+pub fn refresh_source_if_needed_filtered(
+    source: &WordListSourceConfig,
+    source_index: u16,
+    source_states: &mut HashMap<String, WordListSourceState>,
+    filter: &LengthFilter,
+) {
     let old_state = source_states.get_mut(&source.id);
     if let Some(old_state) = old_state {
         let new_fingerprint = source.fingerprint();
@@ -390,7 +587,7 @@ pub fn refresh_source_if_needed(
         }
     }
 
-    refresh_source(source, source_index, source_states);
+    refresh_source_filtered(source, source_index, source_states, filter);
 }
 
 type OnUpdateCallback = Box<dyn FnMut(&mut WordList, &[GlobalWordId]) + Send + Sync>;
@@ -410,20 +607,33 @@ pub struct WordList {
     pub glyphs: Vec<char>,
 
     /// The inverse of `glyphs`: a map from a character to the `GlyphId` representing it.
-    pub glyph_id_by_char: HashMap<char, GlyphId>,
+    pub glyph_id_by_char: FastMap<char, GlyphId>,
+
+    /// puz: `glyph_id_by_char` for ASCII characters as a table (u32::MAX: none yet), so loading
+    /// a list maps each letter with no hash look-up. Kept in step by `glyph_id_for_char`.
+    glyph_ascii: [u32; 128],
 
     /// A list of all loaded words, bucketed by length. An index into `words` is the length of the
     /// words in the bucket, so `words[0]` is always an empty vec.
     pub words: Vec<Vec<Word>>,
 
+    /// puz: every word's glyph ids, packed: `glyph_table[length][id * length + cell]` (255 for a
+    /// glyph id of 255 or more; see `packed_glyphs`). Small and in order, so a pass over many
+    /// words' letters reads few cache lines. A word's letters never change, so words only append.
+    pub glyph_table: Vec<Vec<u8>>,
+
     /// A map from a normalized string to the id of the Word representing it.
-    pub word_id_by_string: HashMap<String, WordId>,
+    pub word_id_by_string: FastMap<String, WordId>,
 
     /// A dupe index reflecting the max substring length provided when configuring the `WordList`.
     pub dupe_index: BoxedDupeIndex,
 
     /// The maximum word length provided when configuring the `WordList`, if any.
     pub max_length: Option<usize>,
+
+    /// puz: only words of these lengths are loaded from the sources (bit n = length n; 0 = every
+    /// length): a list for one grid needs only its answers' lengths (`new_for_lengths`).
+    pub length_mask: u64,
 
     /// Callback run after adding words.
     pub on_update: Option<OnUpdateCallback>,
@@ -443,7 +653,64 @@ pub struct WordList {
     pub needs_sync: bool,
 }
 
+/// puz: a copy of the list (`clone_list`), so a shared list can be copied on write.
+impl Clone for WordList {
+    fn clone(&self) -> Self {
+        self.clone_list()
+    }
+}
+
 impl WordList {
+    /// puz: the packed glyph ids of the words of `length` (`glyph_table`), or None when the list
+    /// has more than 255 glyphs (then read `words`).
+    #[must_use]
+    pub fn packed_glyphs(&self, length: usize) -> Option<&[u8]> {
+        if self.glyphs.len() > 255 {
+            return None;
+        }
+        Some(self.glyph_table.get(length).map_or(&[], Vec::as_slice))
+    }
+
+    /// A copy of this list, much faster than parsing the sources again. The copy has no
+    /// `on_update` callback.
+    #[must_use]
+    pub fn clone_list(&self) -> WordList {
+        WordList {
+            glyphs: self.glyphs.clone(),
+            glyph_id_by_char: self.glyph_id_by_char.clone(),
+            glyph_ascii: self.glyph_ascii,
+            words: self.words.clone(),
+            glyph_table: self.glyph_table.clone(),
+            word_id_by_string: self.word_id_by_string.clone(),
+            dupe_index: self.dupe_index.box_clone(),
+            max_length: self.max_length,
+            length_mask: self.length_mask,
+            on_update: None,
+            source_configs: self.source_configs.clone(),
+            personal_list_index: self.personal_list_index,
+            source_states: self
+                .source_states
+                .iter()
+                .map(|(k, s)| {
+                    (
+                        k.clone(),
+                        WordListSourceState {
+                            source_index: s.source_index,
+                            id: s.id.clone(),
+                            entries: s.entries.clone(),
+                            fingerprint: s.fingerprint,
+                            index: s.index.clone(),
+                            errors: s.errors.clone(),
+                            pending_updates: s.pending_updates.clone(),
+                            glyph_order: s.glyph_order.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            needs_sync: self.needs_sync,
+        }
+    }
+
     /// Construct a new `WordList` using the given sources (omitting any entries that are longer
     /// than `max_length`).
     #[allow(dead_code)]
@@ -454,13 +721,31 @@ impl WordList {
         max_length: Option<usize>,
         max_shared_substring: Option<usize>,
     ) -> WordList {
+        WordList::new_for_lengths(source_configs, personal_list_index, max_length, max_shared_substring, 0)
+    }
+
+    /// puz: `new`, loading only the words whose length is in `length_mask` (bit n = length n; 0 =
+    /// every length). Glyph and word ids are those of the list `new` makes (words of the kept
+    /// lengths keep their order), so a search on it runs the same.
+    #[must_use]
+    pub fn new_for_lengths(
+        source_configs: Vec<WordListSourceConfig>,
+        personal_list_index: Option<u16>,
+        max_length: Option<usize>,
+        max_shared_substring: Option<usize>,
+        length_mask: u64,
+    ) -> WordList {
+        // puz: with FAST_DUPES, load the words first and build the dupe index in one pass after.
         let mut instance = WordList {
             glyphs: vec![],
-            glyph_id_by_char: HashMap::new(),
+            glyph_id_by_char: FastMap::default(),
+            glyph_ascii: [u32::MAX; 128],
             words: vec![vec![]],
-            word_id_by_string: HashMap::new(),
-            dupe_index: WordList::instantiate_dupe_index(max_shared_substring),
+            glyph_table: vec![vec![]],
+            word_id_by_string: FastMap::default(),
+            dupe_index: WordList::instantiate_dupe_index(if fast_dupes() { None } else { max_shared_substring }),
             max_length,
+            length_mask,
             on_update: None,
             source_configs: vec![],
             personal_list_index,
@@ -468,7 +753,13 @@ impl WordList {
             needs_sync: false,
         };
 
+        crate::util::phase("wl_new");
         instance.replace_list(source_configs, personal_list_index, max_length, false);
+        crate::util::phase("wl_words_done");
+        if fast_dupes() && max_shared_substring.is_some() {
+            instance.update_max_shared_substring(max_shared_substring);
+        }
+        crate::util::phase("wl_dupes_done");
 
         instance
     }
@@ -533,6 +824,10 @@ impl WordList {
         while self.words.len() < word_length + 1 {
             self.words.push(vec![]);
         }
+        while self.glyph_table.len() < word_length + 1 {
+            self.glyph_table.push(vec![]);
+        }
+        self.glyph_table[word_length].extend(glyphs.iter().map(|&g| g.min(255) as u8));
 
         let word_id = self.words[word_length].len();
 
@@ -544,7 +839,7 @@ impl WordList {
             letter_score: raw_entry
                 .normalized
                 .chars()
-                .map(|char| LETTER_POINTS.get(&char).copied().unwrap_or(3))
+                .map(letter_points)
                 .sum(),
             hidden,
             source_index,
@@ -622,6 +917,9 @@ impl WordList {
             while self.words.len() < max_length + 1 {
                 self.words.push(vec![]);
             }
+            while self.glyph_table.len() < max_length + 1 {
+                self.glyph_table.push(vec![]);
+            }
         }
 
         let mut hidden_personal_scores: HashMap<GlobalWordId, u16> = HashMap::new();
@@ -697,7 +995,7 @@ impl WordList {
         mut handle_disabled_personal_entry: impl FnMut(&mut WordList, &RawWordListEntry),
     ) {
         fn hash_str(str: &str) -> u64 {
-            let mut hasher = DefaultHasher::new();
+            let mut hasher = rustc_hash::FxHasher::default();
             str.hash(&mut hasher);
             hasher.finish()
         }
@@ -709,14 +1007,16 @@ impl WordList {
             "Too many word list sources"
         );
 
-        let mut seen_words: HashSet<u64> = HashSet::new();
+        let mut seen_words: HashSet<u64, rustc_hash::FxBuildHasher> = HashSet::default();
 
         for (source_index, source) in source_configs.iter().enumerate() {
             let is_personal_list = self
                 .personal_list_index
                 .map_or(false, |idx| idx == (source_index as u16));
 
-            refresh_source_if_needed(source, source_index as u16, &mut source_states);
+            let filter = LengthFilter { mask: self.length_mask, glyph_max: max_length };
+            refresh_source_if_needed_filtered(source, source_index as u16, &mut source_states, &filter);
+            crate::util::phase("wl_source_parsed");
 
             // If the source is disabled, none of its words (or pending updates) should affect the
             // actual wordlist. The exception is if this is the personal word list, in which case
@@ -751,14 +1051,67 @@ impl WordList {
                 Some(superseded_words)
             };
 
+            // puz: room for every word up front (no rehashing while loading).
+            let more = source_state.entries.len() + updated_words.len();
+            if source_configs.len() > 1 {
+                seen_words.reserve(more);
+            }
+            self.word_id_by_string.reserve(more);
+            // puz: room in each length's buckets for its words, so the big `Word` vectors are not
+            // copied each time they grow.
+            {
+                let mut per_len: Vec<usize> = vec![];
+                for word in updated_words.iter().chain(&source_state.entries) {
+                    if max_length.is_none_or(|m| word.length <= m) && filter.keeps(word.length) {
+                        if per_len.len() <= word.length {
+                            per_len.resize(word.length + 1, 0);
+                        }
+                        per_len[word.length] += 1;
+                    }
+                }
+                while self.words.len() < per_len.len() {
+                    self.words.push(vec![]);
+                }
+                while self.glyph_table.len() < per_len.len() {
+                    self.glyph_table.push(vec![]);
+                }
+                for (len, &n) in per_len.iter().enumerate() {
+                    self.words[len].reserve(n);
+                    self.glyph_table[len].reserve(n * len);
+                }
+            }
+            // puz: a filtered list numbers its glyphs as the unfiltered list would (pending updates
+            // come first, then the stored words).
+            if filter.on() {
+                for word in &updated_words {
+                    if max_length.is_none_or(|m| word.length <= m) {
+                        for c in word.normalized.chars() {
+                            self.glyph_id_for_char(c);
+                        }
+                    }
+                }
+                for &c in &source_state.glyph_order {
+                    self.glyph_id_for_char(c);
+                }
+            }
+            // puz: with one source, its words are already distinct (the parse drops repeats, and
+            // pending updates replace the stored words they name), so no hash per word is needed.
+            let single = source_configs.len() == 1;
             let mut process_word = |word: &RawWordListEntry| {
                 if let Some(max_length) = max_length {
                     if word.length > max_length {
                         return;
                     }
                 }
+                if !filter.keeps(word.length) {
+                    return;
+                }
                 if !source.enabled && is_personal_list {
                     handle_disabled_personal_entry(self, word);
+                    return;
+                }
+                if single {
+                    add_word(self, word, source_state.source_index);
                     return;
                 }
                 let hash = hash_str(&word.normalized);
@@ -792,10 +1145,17 @@ impl WordList {
     /// every letter up front, because word list entries may also contain numbers, non-English
     /// letters, or punctuation.
     pub fn glyph_id_for_char(&mut self, ch: char) -> GlyphId {
+        match self.glyph_ascii.get(ch as usize) {
+            Some(&g) if g != u32::MAX => return g as GlyphId,
+            _ => {}
+        }
         self.glyph_id_by_char.get(&ch).copied().unwrap_or_else(|| {
             self.glyphs.push(ch);
             let id = self.glyphs.len() - 1;
             self.glyph_id_by_char.insert(ch, id);
+            if let Some(e) = self.glyph_ascii.get_mut(ch as usize) {
+                *e = id as u32;
+            }
             id
         })
     }
@@ -817,13 +1177,21 @@ impl WordList {
         // The type param is one higher than `max_shared_substring` because it's smallest forbidden
         // overlap, not max shared substring.
         match max_shared_substring {
+            Some(3) if fast_dupes() => Box::new(FastDupeIndex::new(4)),
             Some(3) => Box::<DupeIndex<4>>::default(),
+            Some(4) if fast_dupes() => Box::new(FastDupeIndex::new(5)),
             Some(4) => Box::<DupeIndex<5>>::default(),
+            Some(5) if fast_dupes() => Box::new(FastDupeIndex::new(6)),
             Some(5) => Box::<DupeIndex<6>>::default(),
+            Some(6) if fast_dupes() => Box::new(FastDupeIndex::new(7)),
             Some(6) => Box::<DupeIndex<7>>::default(),
+            Some(7) if fast_dupes() => Box::new(FastDupeIndex::new(8)),
             Some(7) => Box::<DupeIndex<8>>::default(),
+            Some(8) if fast_dupes() => Box::new(FastDupeIndex::new(9)),
             Some(8) => Box::<DupeIndex<9>>::default(),
+            Some(9) if fast_dupes() => Box::new(FastDupeIndex::new(10)),
             Some(9) => Box::<DupeIndex<10>>::default(),
+            Some(10) if fast_dupes() => Box::new(FastDupeIndex::new(11)),
             Some(10) => Box::<DupeIndex<11>>::default(),
             _ => Box::<DupeIndex<0>>::default(),
         }
@@ -833,11 +1201,7 @@ impl WordList {
         if index.window_size() == 0 {
             return;
         }
-        for bucket in &self.words {
-            for (word_id, word) in bucket.iter().enumerate() {
-                index.add_word(word_id, word);
-            }
-        }
+        index.add_all(&self.words);
     }
 
     /// Update the word list state to be consistent with the given word being upserted into the

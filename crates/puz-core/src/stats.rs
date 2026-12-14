@@ -206,6 +206,11 @@ fn cheaters(p: &Puzzle, old: &[SlotInfo]) -> Vec<[usize; 2]> {
     out
 }
 
+/// The grid's cheater squares, as `stats(p).cheaters` lists them, without the other stats.
+pub fn cheater_squares(p: &Puzzle) -> Vec<[usize; 2]> {
+    cheaters(p, &p.slots())
+}
+
 pub fn stats(p: &Puzzle) -> Stats {
     let (w, h) = (p.width(), p.height());
     let slots = p.slots();

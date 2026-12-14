@@ -14,6 +14,12 @@ Then try `puz publish hello-world.puz`: a small puzzle, with a link anyone can s
 
 There are builds for macOS (Apple silicon and Intel), Linux (x64 and arm64) and Windows (x64). npm installs only the one for your computer, from a package like `{{name}}-darwin-arm64`. Nothing downloads at install time, and there is no install script.
 
+## Swords Fill
+
+The [Swords Fill engine](https://github.com/brianmuse/puz-cli/tree/main/crates/swords-fill) runs locally. Try `puz autofill puzzle.json` to preview a fill, `puz regions puzzle.json --why` to inspect the grid, or `puz lists` to manage additional word lists.
+
+[Autofill paper](https://swords.cx/autofill) · [Benchmarks](https://swords.cx/benchmark)
+
 ## Update
 
 ```sh

@@ -19,6 +19,9 @@ pub const NEEDED: &str = "This needs a word list. Run `puz wordlist install`.";
 pub const CREDIT: &str = "Word list: Spread the Word(list), https://www.spreadthewordlist.com\n\
 Licensed CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/): free for non-commercial use, with credit.";
 
+/// Said after an install: more lists can go next to this one.
+pub const LISTS_HINT: &str = "Have word lists of your own? Add them next to this one with: puz lists add FILE";
+
 const LIST_FILE: &str = "spreadthewordlist.dict";
 const STATE_FILE: &str = "wordlist.json";
 
@@ -107,11 +110,26 @@ pub fn find() -> Option<PathBuf> {
     Some(dir.join(LIST_FILE)).filter(|f| f.is_file())
 }
 
+/// True when the file is the downloaded Spread the Word(list) (not a list of your own).
+pub fn is_download(file: &Path) -> bool {
+    file == data_dir().join(LIST_FILE)
+}
+
 /// Load the list into the fill engine. With no list: at a terminal, ask to download it (`yes`
 /// downloads without asking); otherwise fail with the `NEEDED` message.
 pub fn ensure(yes: bool) -> Result<()> {
-    if puz_fill::engine::has_default_wordlist() {
+    if swords_fill::engine::has_default_wordlist() {
         return Ok(());
+    }
+    // Lists added with `puz lists add`: the merged view, which needs no download. A broken list
+    // setting must not stop every fill: warn, and use the main list alone.
+    match crate::lists::merged() {
+        Ok(Some(text)) => {
+            swords_fill::engine::set_wordlist(Some(text));
+            return Ok(());
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("warning: word lists: {e:#}. Using the main word list alone."),
     }
     let file = match find() {
         Some(f) => f,
@@ -125,7 +143,7 @@ pub fn ensure(yes: bool) -> Result<()> {
         }
     };
     let text = std::fs::read_to_string(&file).with_context(|| format!("reading the word list {}", file.display()))?;
-    puz_fill::engine::set_default_wordlist(text);
+    swords_fill::engine::set_default_wordlist(text);
     Ok(())
 }
 
@@ -229,6 +247,8 @@ struct Status {
     entries: Option<usize>,
     downloaded: Option<String>,
     data_dir: PathBuf,
+    /// Lists added with `puz lists add` that are on: fill merges them with this one.
+    lists_on: Vec<String>,
 }
 
 fn status() -> Status {
@@ -245,12 +265,22 @@ fn status() -> Status {
         downloaded: if custom { None } else { file.as_ref().and(state.downloaded).map(|t| format!("{} ({})", date(t), ago(t))) },
         path: file,
         data_dir: dir,
+        lists_on: crate::lists::extra_on(),
     }
 }
 
 fn print_status(s: &Status) {
     let pen = Pen::stdout();
+    let also = |pen: &Pen| match s.lists_on.as_slice() {
+        [] => pen.note("Add more lists next to it: puz lists add FILE"),
+        names => pen.note(&format!("Also on: {} (puz lists)", names.join(", "))),
+    };
     let Some(path) = &s.path else {
+        if !s.lists_on.is_empty() {
+            println!("{}", pen.ok(&pen.bold("Your own lists")));
+            println!("{}", pen.note(&format!("Fill uses: {} (puz lists)", s.lists_on.join(", "))));
+            return;
+        }
         println!("{}", pen.caution("No word list installed."));
         println!("{}", pen.note("The fill commands (fill, autofill, check and more) need one."));
         println!("{}", pen.note("Spread the Word(list) is free for non-commercial use. About 4 MB."));
@@ -266,6 +296,7 @@ fn print_status(s: &Status) {
         rows.push(("Downloaded", d.clone()));
     }
     println!("{}", indent(&pen.pairs(&rows)));
+    println!("{}", also(&pen));
 }
 
 fn indent(text: &str) -> String {
@@ -306,6 +337,8 @@ pub fn offer() {
             if let Err(e) = download(false) {
                 eprintln!("{} {e:#}", Pen::stderr().caution("Could not install the word list:"));
                 eprintln!("Try again later with: puz wordlist install");
+            } else {
+                eprintln!("{}", Pen::stderr().dim(LISTS_HINT));
             }
         }
         _ => eprintln!("{later}"),
@@ -330,6 +363,8 @@ pub fn run(cmd: Cmd) -> Result<()> {
             download(json)?;
             if json {
                 json_out(serde_json::to_value(status())?)?;
+            } else {
+                eprintln!("{}", Pen::stderr().dim(LISTS_HINT));
             }
         }
         Cmd::Update { json } => {

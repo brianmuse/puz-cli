@@ -86,6 +86,8 @@ Options:
   Husic and Enrique Henestroza Anguiano.
 
 ---
-Vendored into puz (its fill engine, puz-fill) from ingrid_core 2.0.0 (MIT, Ryan Fitzgerald). Local change: added
+Vendored into puz (its fill engine, swords-fill) from ingrid_core 2.0.0 (MIT, Ryan Fitzgerald). Local change: added
 `find_fill_with_diagnostics` in src/backtracking_search.rs, which returns per-crossing weights
 and undecayed wipeout totals so callers can show where a fill struggled.
+Also `find_fill_variant_with_options`, whose `uncapped` flag turns off the backtrack cap (no
+restarts), so a long search or a proof that no fill exists can run to the end.

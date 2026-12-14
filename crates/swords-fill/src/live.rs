@@ -161,6 +161,46 @@ pub struct WordVerdict {
     /// For a viable word: index of a full fill that uses it, in the list `words_with_fills` returns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<usize>,
+    /// Its warnings (`WordFlags::of`), when it has any. The live job sets these for the selected
+    /// answer's words only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flags: Option<WordFlags>,
+}
+
+/// Warnings for one word, for a page's Words list. Glue and crosswordese come from the display
+/// lists (`wordtags.rs`), not the fill's rules (`options::is_glue`), so a low score alone is never glue.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct WordFlags {
+    /// Crosswordese (`wordtags::is_crosswordese`): a word found mostly in crosswords (ETUI, ERNE).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub crosswordese: bool,
+    /// Glue (`wordtags::is_glue`): overused short fill, mostly abbreviations (ESS, NNE, ATM).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub glue: bool,
+    /// A partial phrase (`options::is_partial`): DARESTO, RANINTO.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// Possible green paint (`green_paint.rs`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub green_paint: bool,
+    /// Under the good score (`words::GOOD`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub weak: bool,
+}
+
+impl WordFlags {
+    /// The warnings for `word` with list score `score`, or None when it has none.
+    pub fn of(word: &str, score: i32) -> Option<WordFlags> {
+        let w = crate::words::norm(word);
+        let f = WordFlags {
+            crosswordese: crate::wordtags::is_crosswordese(&w),
+            glue: crate::wordtags::is_glue(&w),
+            partial: crate::options::is_partial(&w),
+            green_paint: crate::green_paint::is_green_paint(&w),
+            weak: score < crate::words::GOOD,
+        };
+        (f != WordFlags::default()).then_some(f)
+    }
 }
 
 /// What we know about one slot.
@@ -304,18 +344,28 @@ impl Analysis {
             self.verdicts[slot].insert(word, Verdict::Dead);
             return Some(Verdict::Dead);
         }
+        let res = self.try_word(slot, word, timeout);
+        self.record_try(slot, word, res)
+    }
+
+    /// The search behind `settle`, without recording anything, so several can run at once.
+    fn try_word(&self, slot: usize, word: WordId, timeout: Duration) -> std::result::Result<(Vec<Choice>, Vec<String>), FillFailure> {
         let mut options = self.pruned.clone();
         self.hint(&mut options);
         options[slot] = vec![word];
-        let (res, grid) = {
-            let r = self.config_with(&options);
-            let (res, _) = find_fill_with_diagnostics(&r, Some(timeout), None);
-            let grid = res.as_ref().ok().map(|ok| fill_grid(&self.puzzle, &r, &ok.choices));
-            (res, grid)
-        };
+        let r = self.config_with(&options);
+        let (res, _) = find_fill_with_diagnostics(&r, Some(timeout), None);
+        res.map(|ok| {
+            let grid = fill_grid(&self.puzzle, &r, &ok.choices);
+            (ok.choices, grid)
+        })
+    }
+
+    /// Record what `try_word` found. Returns None if it was aborted.
+    fn record_try(&mut self, slot: usize, word: WordId, res: std::result::Result<(Vec<Choice>, Vec<String>), FillFailure>) -> Option<Verdict> {
         let v = match res {
-            Ok(ok) => {
-                self.record_found(&ok.choices, grid.unwrap_or_default());
+            Ok((choices, grid)) => {
+                self.record_found(&choices, grid);
                 Verdict::Viable
             }
             Err(FillFailure::Abort) => return None,
@@ -395,7 +445,7 @@ impl Analysis {
             .map(|w| {
                 let word = &self.cfg.word_list.words[len][w];
                 let verdict = if all_dead { Some(Verdict::Dead) } else { self.verdicts[slot].get(&w).copied() };
-                WordVerdict { word: word.canonical_string.clone(), score: word.score, verdict, fill: None }
+                WordVerdict { word: word.canonical_string.clone(), score: word.score, verdict, fill: None, flags: None }
             })
             .collect()
     }
@@ -783,33 +833,305 @@ pub struct Spot {
     pub already: bool,
     /// One full fill with the word here, when viable.
     pub fill: Option<Vec<String>>,
+    /// Not judged yet: the crossings still have words, and the full fill check has not run.
+    /// The verdict is Timeout until then.
+    pub pending: bool,
+}
+
+/// Time for the first try at each spot. Spots that run out of time get a second try.
+const SPOT_FIRST_TRY: Duration = Duration::from_millis(1000);
+/// Time for the second try.
+const SPOT_SECOND_TRY: Duration = Duration::from_millis(2500);
+/// Time for the first fill of the grid as it is. Its fill also guides the tries.
+const SPOT_BASE: Duration = Duration::from_millis(1000);
+/// No second try starts after this much work: the rest stay "not sure".
+const SPOT_RETRY_UNTIL: Duration = Duration::from_millis(6000);
+
+/// Find a spot, one step at a time. `new` gives every answer the word fits, with a quick verdict
+/// from the crossing check (no search). Each `step` then runs the full fill check on more spots,
+/// most promising first, until all are judged. All tries share one analysis of the grid, so the
+/// word list and crossing check are built once, and each try starts from the last fill found.
+pub struct SpotSearch {
+    a: Analysis,
+    o: Options,
+    word: String,
+    /// The word's id in the word list, if it is there.
+    id: Option<WordId>,
+    spots: Vec<Spot>,
+    /// Engine slot per spot.
+    slots: Vec<Option<usize>>,
+    /// Spots in the order to show them.
+    order: Vec<usize>,
+    /// Spots left for the first try, best first.
+    queue: std::collections::VecDeque<usize>,
+    /// Spots left for the second try.
+    retry: std::collections::VecDeque<usize>,
+    base_done: bool,
+    /// Time spent in `step` so far.
+    spent: Duration,
+    /// This search's share of the spots (`new_shard`): judged here; the others stay pending.
+    mine: Vec<bool>,
+    /// Time limits for the tries (`limits`).
+    limits: SpotLimits,
+}
+
+/// Time limits for a spot search: each first try, each second try, and the work after which no
+/// second try starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpotLimits {
+    pub first: Duration,
+    pub second: Duration,
+    pub retry_until: Duration,
+}
+
+impl Default for SpotLimits {
+    /// The page's limits: short tries, so verdicts stream in.
+    fn default() -> Self {
+        SpotLimits { first: SPOT_FIRST_TRY, second: SPOT_SECOND_TRY, retry_until: SPOT_RETRY_UNTIL }
+    }
+}
+
+impl SpotLimits {
+    /// Limits for `per_spot` seconds a spot over `spots` spots: a first try of at most 1 s,
+    /// a second try of `per_spot`, and second tries until `per_spot` times the spot count.
+    pub fn per_spot(per_spot: Duration, spots: usize) -> Self {
+        SpotLimits { first: per_spot.min(SPOT_FIRST_TRY), second: per_spot, retry_until: per_spot * (spots as u32).max(1) }
+    }
+}
+
+impl SpotSearch {
+    pub fn new(p: &Puzzle, o: &Options, word: &str) -> Result<Self> {
+        Self::new_shard(p, o, word, (0, 1))
+    }
+
+    /// Like `new`, for one of `count` workers that split the spots: this one judges every
+    /// `count`th spot in best-first order, from `index`. The page merges their verdicts.
+    pub fn new_shard(p: &Puzzle, o: &Options, word: &str, (index, count): (usize, usize)) -> Result<Self> {
+        let word: String = word.chars().filter(|c| c.is_alphabetic()).collect::<String>().to_uppercase();
+        anyhow::ensure!(!word.is_empty(), "type a word");
+        let a = Analysis::new(p, o, Arc::new(AtomicBool::new(false)))?;
+        let len = word.chars().count();
+        let id = a.cfg.word_list.word_id_by_string.get(&word.to_lowercase()).copied().filter(|&w| a.cfg.word_list.words.get(len).is_some_and(|ws| ws.get(w).is_some_and(|x| x.canonical_string.to_uppercase() == word)));
+        let letters: Vec<char> = word.chars().collect();
+        let mut spots = vec![];
+        let mut slots = vec![];
+        // (spot, room): the fewest words left in a crossing (None: no open crossing).
+        let mut open: Vec<(usize, Option<usize>)> = vec![];
+        // Answers through a rebus square are left out: one letter can't go in a rebus square.
+        for s in p.slots().into_iter().filter(|s| !s.rebus) {
+            if s.len != len {
+                continue;
+            }
+            let fits = s.pattern.chars().zip(word.chars()).all(|(a, b)| a == '.' || a.to_ascii_uppercase() == b);
+            if !fits {
+                continue;
+            }
+            let already = s.pattern.to_uppercase() == word;
+            let slot = a.slot_index(&s.key);
+            let room = if !a.check.consistent { Err(()) } else { slot.map_or(Ok(None), |i| a.crossing_room(i, id, &letters, p)) };
+            let i = spots.len();
+            spots.push(Spot { label: label_for(p, &s.key), key: s.key, pattern: s.pattern, verdict: if room.is_err() { Verdict::Dead } else { Verdict::Timeout }, already, fill: None, pending: room.is_ok() });
+            slots.push(slot);
+            if let Ok(r) = room {
+                open.push((i, r));
+            }
+        }
+        // Most room in the tightest crossing first: those fill most easily.
+        open.sort_by_key(|&(i, r)| (std::cmp::Reverse(r.unwrap_or(usize::MAX)), i));
+        let mut order: Vec<usize> = open.iter().map(|&(i, _)| i).collect();
+        order.extend((0..spots.len()).filter(|&i| !spots[i].pending));
+        let count = count.max(1);
+        let queue: std::collections::VecDeque<usize> = open.iter().enumerate().filter(|(j, _)| j % count == index).map(|(_, &(i, _))| i).collect();
+        let mut mine = vec![false; spots.len()];
+        for &i in &queue {
+            mine[i] = true;
+        }
+        Ok(SpotSearch { a, o: o.clone(), word, id, spots, slots, order, queue, retry: Default::default(), base_done: false, spent: Duration::ZERO, mine, limits: SpotLimits::default() })
+    }
+
+    /// Use these time limits for the tries in place of the page's (`SpotLimits::default`).
+    pub fn limits(mut self, limits: SpotLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    pub fn word(&self) -> &str {
+        &self.word
+    }
+
+    /// Every spot, in a fixed order: most promising first, then the ones the crossing check ruled out.
+    pub fn spots(&self) -> Vec<Spot> {
+        self.order.iter().map(|&i| self.spots[i].clone()).collect()
+    }
+
+    /// Spots with a final verdict, and all spots.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.spots.iter().filter(|s| !s.pending).count(), self.spots.len())
+    }
+
+    /// Every spot in this search's share is judged.
+    pub fn done(&self) -> bool {
+        self.spots.iter().zip(&self.mine).all(|(s, &m)| !m || !s.pending)
+    }
+
+    fn settle_spot(&mut self, i: usize, verdict: Verdict, fill: Option<Vec<String>>) {
+        let s = &mut self.spots[i];
+        s.verdict = verdict;
+        s.fill = fill;
+        s.pending = false;
+    }
+
+    /// Judge spots for about `budget`. Tries run in batches, one per thread where there are
+    /// threads; a batch that starts runs to its own limit, so a step can run over by one batch.
+    /// Returns true when every spot is judged.
+    pub fn step(&mut self, budget: Duration) -> bool {
+        let t = instant::Instant::now();
+        if !self.base_done {
+            self.base_done = true;
+            match self.a.search(SPOT_BASE) {
+                SearchOutcome::Filled(g) => {
+                    // The word may already be in this fill somewhere it fits.
+                    let rows: Vec<Vec<char>> = g.iter().map(|r| r.chars().collect()).collect();
+                    for i in 0..self.spots.len() {
+                        let Some(slot) = self.slots[i].filter(|_| self.spots[i].pending) else { continue };
+                        if word_at(&self.a.cfg.slot_configs[slot].cell_coords(), &rows).is_some_and(|w| w.to_uppercase() == self.word) {
+                            self.settle_spot(i, Verdict::Viable, Some(g.clone()));
+                        }
+                    }
+                }
+                // More letters never make a grid fill: every spot is dead.
+                SearchOutcome::Impossible(_) => {
+                    for i in 0..self.spots.len() {
+                        if self.spots[i].pending {
+                            self.settle_spot(i, Verdict::Dead, None);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.queue.retain(|&i| self.spots[i].pending);
+        }
+        let n = crate::par::max_threads();
+        let mut tried = false;
+        loop {
+            let (second, limit) = if !self.queue.is_empty() {
+                (false, self.limits.first)
+            } else if !self.retry.is_empty() {
+                (true, self.limits.second)
+            } else {
+                break;
+            };
+            // Start another batch only if it fits in the step (the first one always runs).
+            if tried && budget.saturating_sub(t.elapsed()) < limit {
+                break;
+            }
+            tried = true;
+            let from = if second { &mut self.retry } else { &mut self.queue };
+            let batch: Vec<usize> = (0..n).map_while(|_| from.pop_front()).collect();
+            let tries = crate::par::parallel(&batch, |&i| self.try_spot(i, limit));
+            for (&i, r) in batch.iter().zip(tries) {
+                let (v, fill) = match r {
+                    Try::Word(slot, id, res) => {
+                        let v = self.a.record_try(slot, id, res).unwrap_or(Verdict::Timeout);
+                        (v, (v == Verdict::Viable).then(|| self.a.fills[slot].get(&id).map(|g| (**g).clone())).flatten())
+                    }
+                    Try::Done(v, fill) => (v, fill),
+                };
+                if v == Verdict::Timeout && !second {
+                    self.retry.push_back(i);
+                } else {
+                    self.settle_spot(i, v, fill);
+                }
+            }
+            if second && self.spent + t.elapsed() >= self.limits.retry_until {
+                break;
+            }
+        }
+        self.spent += t.elapsed();
+        // Out of time for second tries: the rest stay "not sure".
+        if self.queue.is_empty() && self.spent >= self.limits.retry_until {
+            while let Some(i) = self.retry.pop_front() {
+                self.settle_spot(i, Verdict::Timeout, None);
+            }
+        }
+        self.done()
+    }
+
+    /// One full fill check for spot `i`, up to `limit`. Changes nothing, so tries can run at once.
+    fn try_spot(&self, i: usize, limit: Duration) -> Try {
+        match (self.slots[i], self.id) {
+            (Some(_), _) if self.a.fillable == Fillable::No => Try::Done(Verdict::Dead, None),
+            (Some(slot), Some(id)) => Try::Word(slot, id, self.a.try_word(slot, id, limit)),
+            // A word not in the list: put it in and check that grid on its own (slower).
+            _ => {
+                let mut q = self.a.puzzle.clone();
+                if crate::edit::place(&mut q, &self.spots[i].key, &self.word).is_err() {
+                    return Try::Done(Verdict::Dead, None);
+                }
+                let Ok(mut b) = Analysis::new(&q, &self.o, Arc::new(AtomicBool::new(false))) else { return Try::Done(Verdict::Timeout, None) };
+                match b.search(limit) {
+                    SearchOutcome::Filled(g) => Try::Done(Verdict::Viable, Some(g)),
+                    SearchOutcome::Timeout(_) | SearchOutcome::Aborted => Try::Done(Verdict::Timeout, None),
+                    SearchOutcome::Impossible(_) => Try::Done(Verdict::Dead, None),
+                }
+            }
+        }
+    }
+}
+
+/// What one try at a spot found: a search for a listed word (recorded in the analysis), or a verdict.
+enum Try {
+    Word(usize, WordId, std::result::Result<(Vec<Choice>, Vec<String>), FillFailure>),
+    Done(Verdict, Option<Vec<String>>),
+}
+
+impl Analysis {
+    /// The crossing check for one word in one slot, without a search: each open crossing must keep
+    /// a word with the word's letter in the shared square. Err when one keeps none (or the crossing
+    /// check already ruled the word out here); else the fewest words an open crossing keeps.
+    fn crossing_room(&self, slot: usize, id: Option<WordId>, letters: &[char], p: &Puzzle) -> std::result::Result<Option<usize>, ()> {
+        if let Some(id) = id {
+            if self.cfg.slot_options[slot].contains(&id) && !self.pruned[slot].contains(&id) {
+                return Err(());
+            }
+        }
+        let sc = &self.cfg.slot_configs[slot];
+        let coords = sc.cell_coords();
+        let wl = &self.cfg.word_list;
+        let mut room: Option<usize> = None;
+        for (cell, c) in sc.crossings.iter().enumerate() {
+            let Some(c) = c else { continue };
+            let (x, y) = coords[cell];
+            if p.cell(x, y) != '.' {
+                continue;
+            }
+            let Some(&want) = letters.get(cell) else { continue };
+            let other = &self.cfg.slot_configs[c.other_slot_id];
+            let words = &wl.words[other.length];
+            let n = self.pruned[c.other_slot_id].iter().filter(|&&w| wl.glyphs[words[w].glyphs[c.other_slot_cell]].to_ascii_uppercase() == want).count();
+            if n == 0 {
+                return Err(());
+            }
+            room = Some(room.map_or(n, |r| r.min(n)));
+        }
+        Ok(room)
+    }
 }
 
 /// Find every answer a word fits (right length, no clashing letters), and check whether the grid
-/// still fills with the word there. Viable spots come first.
+/// still fills with the word there. `per_spot` is the most time for one spot; all spots share
+/// that times their count. Viable spots come first.
 pub fn find_spots(p: &Puzzle, o: &Options, word: &str, per_spot: Duration) -> Result<(String, Vec<Spot>)> {
-    let word: String = word.chars().filter(|c| c.is_alphabetic()).collect::<String>().to_uppercase();
-    anyhow::ensure!(!word.is_empty(), "type a word");
-    let mut spots = vec![];
-    // Answers through a rebus square are left out: one letter can't go in a rebus square.
-    for s in p.slots().into_iter().filter(|s| !s.rebus) {
-        if s.len != word.chars().count() {
-            continue;
-        }
-        let fits = s.pattern.chars().zip(word.chars()).all(|(a, b)| a == '.' || a.to_ascii_uppercase() == b);
-        if !fits {
-            continue;
-        }
-        let already = s.pattern.to_uppercase() == word;
-        let mut q = p.clone();
-        crate::edit::place(&mut q, &s.key, &word)?;
-        let mut a = Analysis::new(&q, o, Arc::new(AtomicBool::new(false)))?;
-        let (verdict, fill) = match a.search(per_spot) {
-            SearchOutcome::Filled(g) => (Verdict::Viable, Some(g)),
-            SearchOutcome::Timeout(_) => (Verdict::Timeout, None),
-            _ => (Verdict::Dead, None),
-        };
-        spots.push(Spot { label: label_for(p, &s.key), key: s.key, pattern: s.pattern, verdict, already, fill });
+    let s = SpotSearch::new(p, o, word)?;
+    let limits = SpotLimits::per_spot(per_spot, s.spots.len());
+    let mut s = s.limits(limits);
+    let total = limits.retry_until;
+    let t = instant::Instant::now();
+    while !s.step(Duration::from_millis(500)) && t.elapsed() < total {}
+    // In grid order, then viable first.
+    let mut spots = s.spots.clone();
+    for sp in spots.iter_mut().filter(|s| s.pending) {
+        sp.pending = false;
     }
     let rank = |v: Verdict| match v {
         Verdict::Viable => 0,
@@ -817,7 +1139,7 @@ pub fn find_spots(p: &Puzzle, o: &Options, word: &str, per_spot: Duration) -> Re
         Verdict::Dead => 2,
     };
     spots.sort_by_key(|s| rank(s.verdict));
-    Ok((word, spots))
+    Ok((s.word, spots))
 }
 
 /// `label` like "41A" for a slot key, from the puzzle's own numbering.
@@ -835,6 +1157,24 @@ mod tests {
 
     fn opts() -> Options {
         Options { min_score: 50, max_shared_substring: None, wordlists: vec![], no_default_list: false, ..Default::default() }
+    }
+
+    #[test]
+    fn word_flags() {
+        crate::need_list!();
+        let f = WordFlags::of("ETUI", 60).unwrap();
+        assert!(f.crosswordese && !f.glue && !f.weak);
+        let f = WordFlags::of("NNE", 60).unwrap();
+        assert!(f.glue && !f.crosswordese);
+        assert!(WordFlags::of("ESS", 60).unwrap().glue);
+        assert!(WordFlags::of("DARESTO", 60).unwrap().partial);
+        assert!(WordFlags::of("GREENPAINT", 60).unwrap().green_paint);
+        // A low score makes a word weak, never glue.
+        let f = WordFlags::of("ZEBRAS", 40).unwrap();
+        assert!(f.weak && !f.glue && !f.crosswordese);
+        assert_eq!(WordFlags::of("ZEBRAS", 60), None);
+        assert_eq!(WordFlags::of("TRENT", 50), None);
+        assert_eq!(WordFlags::of("REYES", 50), None);
     }
 
     #[test]
@@ -891,6 +1231,62 @@ mod tests {
         let mut p = Puzzle::blank("t", rows[0].len(), rows.len(), "none");
         p.grid = rows.iter().map(|r| r.to_string()).collect();
         p
+    }
+
+    #[test]
+    fn spot_search_quick_pass_then_steps() {
+        // 1A C.T: COT leaves 2D (A. or I.) no word with O, so the crossing check rules it out at once.
+        let o = small_list("spots", &["cat", "cot", "ax", "ix"]);
+        let p = grid(&["C.T", "#.#"]);
+        let s = SpotSearch::new(&p, &o, "cot").unwrap();
+        let spots = s.spots();
+        assert_eq!(spots.len(), 1);
+        assert!(!spots[0].pending && spots[0].verdict == Verdict::Dead, "{spots:?}");
+        assert!(s.done());
+        // CAT passes the crossing check: pending until a step runs the fill check.
+        let mut s = SpotSearch::new(&p, &o, "cat").unwrap();
+        assert!(s.spots()[0].pending && !s.done());
+        assert_eq!(s.progress(), (0, 1));
+        assert!(s.step(Duration::from_secs(2)));
+        let sp = &s.spots()[0];
+        assert_eq!(sp.verdict, Verdict::Viable);
+        assert_eq!(sp.fill.as_deref(), Some(&["CAT".to_string(), "#X#".to_string()][..]));
+    }
+
+    #[test]
+    fn spot_limits_follow_per_spot() {
+        // The page keeps its short tries.
+        let d = SpotLimits::default();
+        assert_eq!((d.first, d.second, d.retry_until), (SPOT_FIRST_TRY, SPOT_SECOND_TRY, SPOT_RETRY_UNTIL));
+        // A larger per-spot limit gives longer second tries and more total time.
+        let l = SpotLimits::per_spot(Duration::from_secs(10), 3);
+        assert_eq!((l.first, l.second, l.retry_until), (Duration::from_secs(1), Duration::from_secs(10), Duration::from_secs(30)));
+        // A smaller one shortens the first try too.
+        let l = SpotLimits::per_spot(Duration::from_millis(400), 0);
+        assert_eq!((l.first, l.second, l.retry_until), (Duration::from_millis(400), Duration::from_millis(400), Duration::from_millis(400)));
+        // The search uses the limits it is given.
+        let o = small_list("limits", &["cat", "ax"]);
+        let s = SpotSearch::new(&grid(&["C.T", "#.#"]), &o, "cat").unwrap().limits(l);
+        assert_eq!(s.limits, l);
+    }
+
+    #[test]
+    fn spot_search_shards_cover_every_spot() {
+        crate::need_list!();
+        let p = grid(&["CAT", "...", "..."]);
+        let mut all = SpotSearch::new(&p, &opts(), "ape").unwrap();
+        while !all.step(Duration::from_millis(500)) {}
+        let mut a = SpotSearch::new_shard(&p, &opts(), "ape", (0, 2)).unwrap();
+        let mut b = SpotSearch::new_shard(&p, &opts(), "ape", (1, 2)).unwrap();
+        while !a.step(Duration::from_millis(500)) {}
+        while !b.step(Duration::from_millis(500)) {}
+        // Each spot is judged by one share or the other, with the same verdict as one search.
+        for (x, (y, z)) in all.spots().iter().zip(a.spots().iter().zip(b.spots())) {
+            assert_eq!(x.key, y.key);
+            assert!(!y.pending || !z.pending, "{} judged by neither share", x.key);
+            let got = if y.pending { z.verdict } else { y.verdict };
+            assert_eq!(got, x.verdict, "{}", x.key);
+        }
     }
 
     #[test]

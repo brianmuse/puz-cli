@@ -18,6 +18,9 @@ use std::time::Duration;
 
 /// How long one full search may run.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// The same for a grid with flexibility under `flex::TIGHT`. Such a grid almost never fills, so
+/// the answer "hard to fill" comes sooner.
+const TIGHT_SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long to try one word.
 const PER_WORD: Duration = Duration::from_secs(2);
 /// How long to try a word of the selected answer again after it ran out of time, once every
@@ -161,6 +164,7 @@ impl Snapshot {
             let (mut words, fills) = a.words_with_fills(i, FOCUS_LIMIT);
             for w in &mut words {
                 w.fill = w.fill.filter(|&f| f < FOCUS_FILLS);
+                w.flags = crate::live::WordFlags::of(&w.word, w.score as i32);
             }
             let empty: Vec<(usize, usize)> = a.puzzle.grid.iter().enumerate().flat_map(|(y, r)| r.chars().enumerate().filter(|&(_, c)| c == '.').map(move |(x, _)| (x, y))).collect();
             let fills = fills.iter().take(FOCUS_FILLS).map(|g| empty.iter().map(|&(x, y)| g[y].chars().nth(x).unwrap_or('.')).collect()).collect();
@@ -231,6 +235,12 @@ pub trait Host {
     fn wait(&self) -> bool;
 }
 
+/// The longest time to look for a fill of this grid: the host's limit, or less for a tight grid.
+fn search_limit(a: &Analysis, h: &dyn Host) -> Duration {
+    let tight = a.flexibility.is_some_and(|f| f.value < crate::flex::TIGHT);
+    if tight { h.search_limit().min(TIGHT_SEARCH_TIMEOUT) } else { h.search_limit() }
+}
+
 /// Check the grid: a probe word by word, a full search if needed, then settle words one by one,
 /// the selected answer first. `prev` is what earlier checks of this puzzle learned.
 pub fn work(a: &mut Analysis, prev: &[Arc<Known>], h: &dyn Host) {
@@ -246,7 +256,7 @@ pub fn work(a: &mut Analysis, prev: &[Arc<Known>], h: &dyn Host) {
     }
     if h.light() {
         // The helpers looked for the whole time allowed: the state is unknown.
-        if a.fillable == Fillable::Unknown && h.search_spent() >= h.search_limit() {
+        if a.fillable == Fillable::Unknown && h.search_spent() >= search_limit(a, h) {
             a.fillable = Fillable::Timeout;
         }
         let phase = match a.fillable {
@@ -277,7 +287,7 @@ pub fn work(a: &mut Analysis, prev: &[Arc<Known>], h: &dyn Host) {
     // in the answer is dead, no fill exists.
     let mut proven_dead = false;
     let spent = h.search_spent();
-    let limit = h.search_limit();
+    let limit = search_limit(a, h);
     let left = || limit.saturating_sub(spent + t.elapsed());
     while a.fillable == Fillable::Unknown && t.elapsed() < PROBE_TIME && !left().is_zero() {
         if h.aborted() {

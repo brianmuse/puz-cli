@@ -547,6 +547,7 @@ dependencies = [
  "instant",
  "lazy_static",
  "rand",
+ "rustc-hash",
  "smallvec",
  "tempfile",
  "unicode-normalization",
@@ -783,22 +784,22 @@ dependencies = [
 
 [[package]]
 name = "puz-cli"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "clap",
  "puz-core",
- "puz-fill",
  "ring",
  "serde",
  "serde_json",
  "swords-client",
+ "swords-fill",
  "ureq",
 ]
 
 [[package]]
 name = "puz-core"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "pdf-writer",
@@ -807,18 +808,6 @@ dependencies = [
  "serde_json",
  "svg2pdf",
  "swords-client",
-]
-
-[[package]]
-name = "puz-fill"
-version = "0.14.2"
-dependencies = [
- "anyhow",
- "ingrid_core",
- "instant",
- "puz-core",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1195,6 +1184,19 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "swords-fill"
+version = "0.15.0"
+dependencies = [
+ "anyhow",
+ "ingrid_core",
+ "instant",
+ "puz-core",
+ "rustc-hash",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

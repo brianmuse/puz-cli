@@ -14,9 +14,11 @@
 //! - `submission`: a puzzle as a PDF in a paper's submission format.
 //! - `files`: file names for new puzzles, and finding a puzzle by name in a folder.
 //! - `guides`: how-to texts about the file format.
+//! - `lists`: word lists kept apart, each rescored onto one scale, and the merged view of them (pure).
+//! - `liststore`: those lists on disk in a folder the caller names, and the merged view cached by content hash.
 //! - `swords`: publishing to a Swords solving site, and the links kept in the puzzle file.
 //!
-//! Nothing here needs a word list, a database or AI. Only `swords` uses the network. It is behind
+//! Nothing here needs a word list (`lists` only reads and merges list text), a database or AI. Only `swords` uses the network. It is behind
 //! the `swords` feature (on by default).
 
 pub mod blocks;
@@ -27,6 +29,8 @@ pub mod formats;
 pub mod guides;
 pub mod ipuz;
 pub mod links;
+pub mod lists;
+pub mod liststore;
 pub mod markup;
 pub mod pictures;
 pub mod print;

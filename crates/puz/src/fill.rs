@@ -1,5 +1,5 @@
 //! The fill commands: fill, autofill, checks, candidates, patterns and word quality, on one puzzle
-//! file, with the puz-fill engine. They need a word list (`puz wordlist`).
+//! file, with Swords Fill. They need a word list (`puz wordlist`).
 
 use crate::wordlist;
 use crate::Ctx;
@@ -7,8 +7,8 @@ use anyhow::{bail, Result};
 use clap::{Args, Subcommand};
 use puz_core::edit;
 use puz_core::puzzle::Puzzle;
-use puz_fill::engine::{self, FillStatus, Options};
-use puz_fill::{autofill, live, pattern, suggest, words};
+use swords_fill::engine::{self, FillStatus, Options};
+use swords_fill::{autofill, live, pattern, suggest, words};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +30,43 @@ pub enum Cmd {
         /// Seconds to search before giving up
         #[arg(long, default_value_t = 60)]
         timeout: u64,
+        #[command(flatten)]
+        engine: EngineArgs,
+    },
+    /// Split the grid into regions that meet at only a few answers, show the room of each
+    /// (toughest first), and check region by region whether the grid can be filled. A region with
+    /// no fill is named, with the answers that block it. Writes nothing.
+    Regions {
+        puzzle: String,
+        /// Explain each trouble area: why a region has no fill, or why it is tough
+        #[arg(long)]
+        why: bool,
+        /// Seconds for the fill check
+        #[arg(long, default_value_t = 5.0)]
+        seconds: f64,
+        /// Show the regions and their room only (no fill check; instant)
+        #[arg(long)]
+        no_check: bool,
+        #[command(flatten)]
+        engine: EngineArgs,
+    },
+    /// Suggest black squares (with their symmetric partner) ranked by the room they add, with the
+    /// change in each region's room, answers and new 3-letter answers. The best few get the fill
+    /// check. Writes nothing; add one with `puz block`.
+    Blocks {
+        puzzle: String,
+        /// Only blocks in this region (its number in `puz regions`)
+        #[arg(long)]
+        region: Option<String>,
+        /// How many suggestions to show
+        #[arg(long, default_value_t = 3)]
+        limit: usize,
+        /// How many of the best to run the fill check on (0 = room only, quick)
+        #[arg(long, default_value_t = 3)]
+        verify: usize,
+        /// Seconds for each fill check
+        #[arg(long, default_value_t = 3.0)]
+        seconds: f64,
         #[command(flatten)]
         engine: EngineArgs,
     },
@@ -63,9 +100,9 @@ pub enum Cmd {
         #[command(flatten)]
         engine: EngineArgs,
     },
-    /// Crosswordese in a puzzle: complete 3-5 letter answers that published puzzles use all the
-    /// time, and whether there are more than usual (over 6, or 17% of the answers). --list prints
-    /// the whole word list.
+    /// Crosswordese in a puzzle: complete answers you see mostly in crosswords (ETUI, ERNE), and
+    /// whether there are more than usual (over 2, or 2% of the answers). --list prints the whole
+    /// word list.
     Crosswordese {
         #[arg(default_value = "")]
         puzzle: String,
@@ -113,12 +150,15 @@ pub enum Cmd {
         #[command(flatten)]
         engine: EngineArgs,
     },
-    /// Fill the empty squares. On failure, report hotspots.
+    /// Fill the empty squares. On failure, report hotspots. With --region, fill one region of
+    /// `regions` with its best option (or --pick N from `options`); with --all-regions, fill every
+    /// region in turn, toughest first.
     Fill {
         puzzle: String,
-        /// Seconds before giving up
-        #[arg(long, default_value_t = 60)]
-        timeout: u64,
+        /// Seconds before giving up (default 60; with --region or --all-regions, seconds for each
+        /// region's search, default 4)
+        #[arg(long)]
+        timeout: Option<u64>,
         /// Write the fill back into the puzzle file
         #[arg(long)]
         write: bool,
@@ -126,14 +166,65 @@ pub enum Cmd {
         /// 0 gives the same fill as the live check.
         #[arg(long, default_value_t = 0)]
         variant: u64,
+        /// Fill only this region (its number in `regions`)
+        #[arg(long, conflicts_with = "all_regions")]
+        region: Option<String>,
+        /// With --region: use option N of `options` (1 = the first)
+        #[arg(long, default_value_t = 1, requires = "region")]
+        pick: usize,
+        /// With --region: lock the region's squares after filling (implies --write)
+        #[arg(long, requires = "region")]
+        lock: bool,
+        /// Fill every region in turn, toughest first, each with its first option. When a later region
+        /// has no fill, start again with that region first (at most 3 times)
+        #[arg(long)]
+        all_regions: bool,
+        /// Most weak answers the finished puzzle should have (default: about 1 per 20 answers)
+        #[arg(long)]
+        budget: Option<usize>,
+        /// Show how the search thinks: run the letter-branching search (seed: --variant) and
+        /// print its first 200 events in order (the square chosen, the letter tried, what the
+        /// crossing answers lost, each dead end and step back, the fill). Writes nothing.
+        #[arg(long, conflicts_with_all = ["region", "all_regions", "write"])]
+        trace: bool,
         #[command(flatten)]
         engine: EngineArgs,
     },
-    /// Fill the empty squares with good words (better than `fill`). If no clean fill exists,
-    /// weaker words go only where the grid is stuck. Then each weak word is refilled with it left
-    /// out, and the report lists black-square changes and debut spots (letter patterns where a
-    /// good new word would help) for what is left. Letters already in the grid stay. Uses your
-    /// banned and liked words (`puz words`).
+    /// Ways to fill one region (its number in `regions`), ranked for the whole puzzle: weak
+    /// answers in the region, weak answers it forces on its border answers, room left for the
+    /// regions next door, and the whole puzzle's weak answers against a budget. Writes nothing;
+    /// use one with `fill --region N --pick K`.
+    Options {
+        puzzle: String,
+        /// The region's number
+        #[arg(long)]
+        region: String,
+        /// How many to show, or "all"
+        #[arg(long, default_value = "20")]
+        limit: String,
+        /// balanced (keeps the rest fillable and weak answers few), words (best words here) or
+        /// room (most room next door)
+        #[arg(long, default_value = "balanced")]
+        sort: String,
+        /// Most weak answers the finished puzzle should have (default: about 1 per 20 answers)
+        #[arg(long)]
+        budget: Option<usize>,
+        /// Check that the rest of the grid still fills, for the first 5 options
+        #[arg(long)]
+        check_rest: bool,
+        /// Seconds for the search
+        #[arg(long, default_value_t = 4.0)]
+        seconds: f64,
+        /// With no fill found: say why (the crossing answers that block the region, and what to try)
+        #[arg(long)]
+        why: bool,
+        #[command(flatten)]
+        engine: EngineArgs,
+    },
+    /// Fill the grid with Swords Fill and improve weak entries.
+    ///
+    /// Keep supplied letters fixed. Use your banned and liked words (`puz words`).
+    /// Preview the result and suggested block changes, or use --write to save the fill.
     Autofill {
         puzzle: String,
         /// Total seconds
@@ -142,7 +233,8 @@ pub enum Cmd {
         /// Lowest word-list score allowed where the grid needs weaker words
         #[arg(long, default_value_t = 40)]
         relax_to: u16,
-        /// Don't test black-square changes
+        /// Don't test black-square changes. They run after the fill, with their own time
+        /// (30% of --seconds, 2-20s), so the fill itself gets all of --seconds
         #[arg(long)]
         no_blocks: bool,
         /// Write the fill into the puzzle file
@@ -160,19 +252,36 @@ pub enum Cmd {
         #[arg(long, global = true)]
         json: bool,
     },
-    /// Suggest black squares that make an unfillable grid fill
+    /// Suggest black squares to add or remove. For a grid that does not fill: the fewest black
+    /// squares that make it fill (one symmetric pair, then two, then three; fixes that fill come
+    /// first). For any grid: the black squares it can lose and still fill, cheater squares first.
     SuggestBlocks {
         puzzle: String,
-        /// Seconds for the first fill attempt that finds hotspots
-        #[arg(long, default_value_t = 10)]
+        /// The most pairs of black squares in one fix (1 to 3)
+        #[arg(long, default_value_t = suggest::MAX_PAIRS)]
+        max_pairs: usize,
+        /// How many placements get a fill attempt in each round (default 8)
+        #[arg(long)]
+        max_squares: Option<usize>,
+        /// Search steps for each fill attempt. More steps find more fills and take longer
+        #[arg(long, default_value_t = suggest::TRIAL_STEPS)]
+        steps: usize,
+        /// Safety limit in seconds for the first fill attempt (the step budget ends it sooner)
+        #[arg(long, default_value_t = 120)]
         probe_timeout: u64,
-        /// Seconds for each trial fill
-        #[arg(long, default_value_t = 5)]
+        /// Safety limit in seconds for each trial fill
+        #[arg(long, default_value_t = 120)]
         trial_timeout: u64,
-        /// How many hotspot squares to try
-        #[arg(long, default_value_t = 16)]
-        max_squares: usize,
-        /// Apply suggestion N (1 = best) to the file
+        /// Only squares to add
+        #[arg(long, conflicts_with = "remove_only")]
+        add_only: bool,
+        /// Only squares that can go
+        #[arg(long)]
+        remove_only: bool,
+        /// How many removals get a fill attempt (default 8)
+        #[arg(long)]
+        max_removals: Option<usize>,
+        /// Apply suggestion N (1 = first) to the file: add or remove all its black squares
         #[arg(long)]
         apply: Option<usize>,
         #[command(flatten)]
@@ -298,6 +407,11 @@ fn words_file() -> PathBuf {
     profile.parent().unwrap_or(Path::new(".")).join("words.json")
 }
 
+/// Your banned and liked words, or none when words.json can't be read.
+pub fn prefs() -> words::Prefs {
+    load_prefs(&words_file()).unwrap_or_default()
+}
+
 fn load_prefs(path: &Path) -> Result<words::Prefs> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(serde_json::from_str(&s)?),
@@ -318,7 +432,7 @@ impl words::Source for Choices {
 }
 
 /// The puzzles for `collisions`: files as given, and the puzzle files in folders.
-fn collisions(paths: &[PathBuf], recursive: bool, min_len: usize) -> Result<puz_fill::collisions::Report> {
+fn collisions(paths: &[PathBuf], recursive: bool, min_len: usize) -> Result<swords_fill::collisions::Report> {
     fn walk(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<()> {
         let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
         entries.sort();
@@ -357,7 +471,7 @@ fn collisions(paths: &[PathBuf], recursive: bool, min_len: usize) -> Result<puz_
         }
     }
     let scope = paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
-    Ok(puz_fill::collisions::find(&scope, recursive, min_len, &puzzles))
+    Ok(swords_fill::collisions::find(&scope, recursive, min_len, &puzzles))
 }
 
 /// Does this command need the word list, and may it download without asking?
@@ -368,11 +482,14 @@ fn needs_list(cmd: &Cmd) -> Option<bool> {
         Cmd::Words { .. } => return None,
         Cmd::Check { engine, .. }
         | Cmd::Status { engine, .. }
+        | Cmd::Regions { engine, .. }
+        | Cmd::Blocks { engine, .. }
         | Cmd::Viable { engine, .. }
         | Cmd::FindSpot { engine, .. }
         | Cmd::Forced { engine, .. }
         | Cmd::Candidates { engine, .. }
         | Cmd::Fill { engine, .. }
+        | Cmd::Options { engine, .. }
         | Cmd::Autofill { engine, .. }
         | Cmd::SuggestBlocks { engine, .. }
         | Cmd::Pattern { engine, .. }
@@ -417,6 +534,8 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
             println!("  {:>4} {:<16} {:>6} options ({} match the pattern)", s.label, s.pattern, s.options, s.pattern_matches);
         }
     }
+    Cmd::Regions { puzzle, why, seconds, no_check, engine } => crate::regions::run(ctx, &puzzle, why, seconds, no_check, &engine)?,
+    Cmd::Blocks { puzzle, region, limit, verify, seconds, engine } => crate::regions::blocks(ctx, &puzzle, region, limit, verify, seconds, &engine)?,
     Cmd::Status { puzzle, timeout, engine } => {
         let (p, _) = ctx.load(&puzzle)?;
         let mut a = live::Analysis::new(&p, &engine.options(), Default::default())?;
@@ -437,7 +556,7 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
         for n in engine::rebus_notes(&a.check.rebus) {
             println!("{n}");
         }
-        println!("{}", puz_fill::flex::describe(a.flexibility));
+        println!("{}", swords_fill::flex::describe(a.flexibility));
         match outcome {
             live::SearchOutcome::Filled(grid) => {
                 println!("Fillable. Found a fill in {secs:.1}s:");
@@ -529,7 +648,7 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
     }
     Cmd::Crosswordese { puzzle, list, json } => {
         if list {
-            let w = puz_fill::crosswordese::words();
+            let w = swords_fill::wordtags::crosswordese_words();
             if json {
                 print_json(&w)?;
             } else {
@@ -540,7 +659,7 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
                 anyhow::bail!("name a puzzle, or pass --list");
             }
             let (p, _) = ctx.load(&puzzle)?;
-            let r = puz_fill::crosswordese::report(&p);
+            let r = swords_fill::crosswordese::report(&p);
             if json {
                 print_json(&r)?;
             } else {
@@ -557,7 +676,7 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
     }
     Cmd::GreenPaint { puzzle, json } => {
         let (p, _) = ctx.load(&puzzle)?;
-        let r = puz_fill::green_paint::report(&p);
+        let r = swords_fill::green_paint::report(&p);
         if json {
             print_json(&r)?;
         } else if r.entries.is_empty() {
@@ -574,7 +693,7 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
         if json {
             println!("{}", serde_json::to_string_pretty(&r)?);
         } else {
-            print!("{}", puz_fill::collisions::render(&r));
+            print!("{}", swords_fill::collisions::render(&r));
         }
     }
     Cmd::Forced { puzzle, write, engine } => {
@@ -623,9 +742,26 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
         }
     }
 
-    Cmd::Fill { puzzle, timeout, write, variant, engine } => {
+    Cmd::Options { puzzle, region, limit, sort, budget, check_rest, seconds, why, engine } => crate::regions::options(ctx, &puzzle, &region, &limit, &sort, budget, check_rest, seconds, why, &engine)?,
+    Cmd::Fill { puzzle, timeout, write, region: Some(region), pick, lock, budget, engine, .. } => crate::regions::fill(ctx, &puzzle, &region, pick, lock, write || lock, budget, timeout.map_or(4.0, |t| t as f64), &engine)?,
+    Cmd::Fill { puzzle, timeout, write, all_regions: true, budget, engine, .. } => crate::regions::fill_all(ctx, &puzzle, write, budget, timeout.map_or(4.0, |t| t as f64), &engine)?,
+    Cmd::Fill { puzzle, timeout, variant, trace: true, engine, .. } => {
+        let (p, _) = ctx.load(&puzzle)?;
+        let (fill, trace) = swords_fill::letters::fill_traced(&p, &engine.options(), Duration::from_secs(timeout.unwrap_or(60)), variant)?;
+        if engine.json {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "fill": fill, "trace": trace }))?);
+        } else {
+            print!("{}", swords_fill::letters::trace_text(&trace));
+            match fill.status {
+                FillStatus::Filled => println!("Filled in {:.2}s:\n{}", fill.seconds, fill.grid.as_ref().unwrap().join("\n")),
+                FillStatus::Impossible => println!("No fill exists with these word lists ({:.2}s).", fill.seconds),
+                FillStatus::Timeout => println!("No fill found in {:.0}s.", fill.seconds),
+            }
+        }
+    }
+    Cmd::Fill { puzzle, timeout, write, variant, engine, .. } => {
         let (mut p, file) = ctx.load(&puzzle)?;
-        let r = engine::fill_variant(&p, &engine.options(), Duration::from_secs(timeout), variant)?;
+        let r = engine::fill_variant(&p, &engine.options(), Duration::from_secs(timeout.unwrap_or(60)), variant)?;
         if engine.json {
             println!("{}", serde_json::to_string_pretty(&r)?);
         } else {
@@ -652,8 +788,12 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
     }
     Cmd::Autofill { puzzle, seconds, relax_to, no_blocks, write, engine } => {
         let (mut p, file) = ctx.load(&puzzle)?;
-        let ao = autofill::AutofillOptions { seconds: Duration::from_secs(seconds), relax_to, try_blocks: !no_blocks, first_only: false, starts: 4, seed_base: 0 };
-        let r = autofill::autofill(&p, &engine.options(), &ao)?;
+        let ao = autofill::AutofillOptions { seconds: Duration::from_secs(seconds), relax_to, first_only: false, starts: 4, seed_base: 0, search: Default::default() };
+        let mut r = autofill::run(&p, &engine.options(), &ao)?;
+        // Black-square tests run after the fill, with their own time, so the fill gets all of --seconds.
+        if !no_blocks {
+            autofill::add_block_fixes(&p, &engine.options(), &mut r, relax_to, autofill::block_fix_time(ao.seconds))?;
+        }
         if engine.json {
             print_json(&r)?;
         } else {
@@ -703,45 +843,31 @@ pub fn run(cmd: Cmd, ctx: &Ctx) -> Result<()> {
             print!("{}", words::render_prefs(&prefs));
         }
     }
-    Cmd::SuggestBlocks { puzzle, probe_timeout, trial_timeout, max_squares, apply, engine } => {
+    Cmd::SuggestBlocks { puzzle, max_pairs, max_squares, steps, probe_timeout, trial_timeout, add_only, remove_only, max_removals, apply, engine } => {
         let (p, file) = ctx.load(&puzzle)?;
         let so = suggest::SuggestOptions {
             probe_timeout: Duration::from_secs(probe_timeout),
             trial_timeout: Duration::from_secs(trial_timeout),
-            max_squares,
+            max_squares: max_squares.unwrap_or_else(suggest::default_tries),
+            max_pairs,
+            steps,
+            add: !remove_only,
+            remove: !add_only,
+            max_removals: max_removals.unwrap_or_else(suggest::default_tries),
         };
         let r = suggest::suggest(&p, &engine.options(), &so)?;
         if engine.json {
             println!("{}", serde_json::to_string_pretty(&r)?);
-        } else if r.already_fillable {
-            println!("The grid already fills. No black squares needed.");
         } else {
-            if let Some(h) = &r.hotspots {
-                println!("Hotspots from a {probe_timeout}s fill attempt:\n{}", engine::render_heat(&p, h));
-            }
-            println!("Tried {} placements ({} skipped for breaking grid rules).", r.tried, r.skipped_breaks_rules);
-            for (i, s) in r.suggestions.iter().enumerate() {
-                let status = match s.status {
-                    FillStatus::Filled => format!("FILLS in {:.1}s", s.seconds),
-                    FillStatus::Timeout => format!("no fill in {:.0}s", s.seconds),
-                    FillStatus::Impossible => "impossible".into(),
-                };
-                let squares = s.squares.iter().map(|(x, y)| format!("{x},{y}")).collect::<Vec<_>>().join(" + ");
-                println!("{:>3}. block {:<14} {:<18} {} words", i + 1, squares, status, s.word_count);
-            }
-            if let Some(best) = r.suggestions.first().filter(|s| matches!(s.status, FillStatus::Filled)) {
-                println!("\nBest option with a sample fill:");
-                for (g, f) in best.grid.iter().zip(best.sample_fill.as_ref().unwrap()) {
-                    println!("  {g}   {f}");
-                }
-            }
+            print!("{}", suggest::render(&p, &r));
         }
         if let Some(n) = apply {
             let Some(s) = r.suggestions.get(n.wrapping_sub(1)) else { bail!("no suggestion #{n}") };
             let mut q = p.clone();
             edit::set_grid(&mut q, s.grid.clone())?;
             q.save(&file)?;
-            eprintln!("Applied suggestion #{n} to {}", file.display());
+            let did = if s.kind == suggest::Kind::Add { "added" } else { "removed" };
+            eprintln!("Applied suggestion #{n} ({did} {} black squares) to {}", s.squares.len(), file.display());
         }
     }
     Cmd::Pattern { puzzle, blocks, max_words, max_len, entries, keep_blocks, seconds, fill_timeout, count, seed, write, engine } => {

@@ -1,7 +1,14 @@
-//! Crosswordese: short answers (3 to 5 letters) that published puzzles use all the time.
-//! The list is `data/crosswordese.txt` (words only), built from the published puzzles in the history by
-//! a script outside this repo (it reads a puzzle history). A web app may read the same file and the
-//! same threshold rule; keep the two in step.
+//! Two lists live here.
+//!
+//! - The fill's list (`is_crosswordese`, `words`): short answers (3 to 5 letters) that published
+//!   puzzles use all the time, `data/crosswordese.txt` (words only), built from a puzzle history by
+//!   a script outside this repo. The fill's ranking (`options::is_glue`) and a benchmark use it. It
+//!   is never shown as "crosswordese".
+//! - The crosswordese report (`report`, `threshold`, `typical_benchmark`): what a person sees as
+//!   crosswordese (`puz crosswordese`, the Stats tab, the editor's overlay). It counts words on the
+//!   display list (`wordtags::is_crosswordese`: words found mostly in crosswords, like ETUI).
+//!
+//! A web app reads the same files and the same threshold rule; keep the two in step.
 
 use crate::puzzle::Puzzle;
 use serde::Serialize;
@@ -15,7 +22,8 @@ fn set() -> &'static HashSet<&'static str> {
     SET.get_or_init(|| LIST.lines().map(str::trim).filter(|w| !w.is_empty()).collect())
 }
 
-/// True for a crosswordese answer (any case; spaces and punctuation ignored).
+/// True for an answer on the fill's list of frequent short answers (any case; spaces and
+/// punctuation ignored). Not what a page calls crosswordese: that is `wordtags::is_crosswordese`.
 pub fn is_crosswordese(word: &str) -> bool {
     let w: String = word.chars().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_uppercase()).collect();
     set().contains(w.as_str())
@@ -28,10 +36,11 @@ pub fn words() -> Vec<&'static str> {
     v
 }
 
-/// How many crosswordese answers a grid may hold before we warn: 6, or 17% of its answers.
+/// How many crosswordese answers (`wordtags::is_crosswordese`) a grid may hold before we warn: 2,
+/// or 2% of its answers. Most published 15x15 grids hold 0 or 1; about 2% hold more than 2.
 /// See `typical_benchmark` for what published puzzles typically hold.
 pub fn threshold(answers: usize) -> usize {
-    6.max((answers * 17).div_ceil(100))
+    2.max((answers * 2).div_ceil(100))
 }
 
 /// typical benchmark: crosswordese answers per published puzzle, by grid size. Built once from the
@@ -107,7 +116,7 @@ pub fn report(p: &Puzzle) -> Report {
     let slots = p.slots();
     let entries: Vec<Entry> = slots
         .iter()
-        .filter_map(|s| s.answer().filter(|a| is_crosswordese(a)).map(|a| Entry { slot: s.key.clone(), answer: a }))
+        .filter_map(|s| s.answer().filter(|a| crate::wordtags::is_crosswordese(a)).map(|a| Entry { slot: s.key.clone(), answer: a }))
         .collect();
     let threshold = threshold(slots.len());
     Report { count: entries.len(), answers: slots.len(), threshold, over: entries.len() > threshold, typical: typical_benchmark(p.width(), p.height()), entries }
@@ -124,11 +133,20 @@ mod tests {
         }
         assert!(!is_crosswordese("ZEBRAS"));
         assert!(words().iter().all(|w| (3..=5).contains(&w.len())));
-        assert_eq!(threshold(20), 6);
-        assert_eq!(threshold(74), 13);
+        assert_eq!(threshold(20), 2);
+        assert_eq!(threshold(78), 2);
+        assert_eq!(threshold(140), 3);
         let b = typical_benchmark(15, 15).unwrap();
         assert_eq!((b.width, b.height), (15, 15));
         assert!(b.p25 <= b.median && b.median <= b.p75 && b.puzzles > 100);
+        // The report counts the display list: ETUI is crosswordese, ALOE (on the fill's list) is not.
+        let grid = |row: &str| {
+            let mut p = Puzzle::blank("t", 4, 2, "none");
+            p.grid = vec![row.into(), "####".into()];
+            p
+        };
+        assert_eq!(report(&grid("ETUI")).entries.iter().map(|e| e.answer.as_str()).collect::<Vec<_>>(), vec!["ETUI"]);
+        assert_eq!(report(&grid("ALOE")).count, 0);
         assert_eq!(typical_benchmark(23, 23).unwrap().width, 21);
         assert_eq!(typical_benchmark(5, 5).unwrap().width, 15);
     }

@@ -1,4 +1,6 @@
 mod fill;
+mod lists;
+mod regions;
 mod swords;
 mod update;
 mod wordlist;
@@ -20,8 +22,8 @@ use std::path::{Path, PathBuf};
 /// next save. Every command reads or changes one file and needs nothing else: no account, no
 /// server. PUZZLE is a file path (my-puzzle.json).
 ///
-/// The fill commands (fill, autofill, check, status, candidates, pattern, ...) also need a word
-/// list. puz has none built in: `puz wordlist install` downloads Spread the Word(list).
+/// Swords Fill powers the crossword fill commands. Run `puz wordlist install` to download
+/// Spread the Wordlist or supply your own list.
 ///
 /// If you keep your puzzles in one folder, name it with --library or $PUZ_LIBRARY. PUZZLE may
 /// then also be a name inside that folder: "my-puzzle" or "drafts/my-puzzle.json".
@@ -100,12 +102,16 @@ enum Cmd {
     },
     /// Write a word into a slot. '.' clears a square, '_' keeps it (e.g. BE_R).
     Place { puzzle: String, slot: String, word: String },
-    /// Clear the letters in a slot, or the whole grid with --all
+    /// Clear the letters in a slot, a region (--region N, its number in `regions`), or the whole
+    /// grid with --all. Locked squares keep their letters.
     Clear {
         puzzle: String,
         slot: Option<String>,
         #[arg(long)]
         all: bool,
+        /// Clear one region of `regions`
+        #[arg(long, conflicts_with_all = ["slot", "all"])]
+        region: Option<String>,
     },
     /// Set one clue. An empty string removes it. The clue is stored under the answer, so it follows the word.
     /// --link 17A links it to another clue (a cross-reference, like "See 17-Across"); the number in the
@@ -241,7 +247,7 @@ enum Cmd {
     Lock {
         puzzle: String,
         /// An answer (9A, 17D, 5,7,across) or a square x,y
-        #[arg(required_unless_present_any = ["all_filled", "clear_all"])]
+        #[arg(required_unless_present_any = ["all_filled", "clear_all", "region"])]
         target: Option<String>,
         /// Opposite corner of a rectangle, as x,y
         to: Option<String>,
@@ -254,6 +260,9 @@ enum Cmd {
         /// Unlock instead of lock
         #[arg(long)]
         remove: bool,
+        /// Lock the filled squares of one region of `regions`
+        #[arg(long, conflicts_with_all = ["target", "all_filled", "clear_all"])]
+        region: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -550,6 +559,15 @@ enum Cmd {
     Wordlist {
         #[command(subcommand)]
         cmd: wordlist::Cmd,
+    },
+    /// Word lists next to the main one: add your own, turn them on or off, and see where a word's
+    /// score comes from. Fill uses your liked and banned words first, then each answer's best
+    /// score among the lists that are on.
+    Lists {
+        #[command(subcommand)]
+        cmd: Option<lists::Cmd>,
+        #[arg(long)]
+        json: bool,
     },
     #[command(flatten)]
     Fill(fill::Cmd),
@@ -864,7 +882,7 @@ Start here:
 
 Fill the grid:
   puz wordlist install                   Get a word list (once)
-  puz autofill my-puzzle.json            Fill the empty squares with good words
+  puz autofill my-puzzle.json            Fill the grid with Swords Fill
 
 Every command:      puz help
 One command:        puz help place
@@ -953,7 +971,9 @@ fn run(cli: Cli) -> Result<i32> {
             p.save(&f)?;
             println!("{} {}", edit::label(&s), s.pattern);
         }
-        Cmd::Clear { puzzle, slot, all } => {
+        Cmd::Clear { puzzle, region: Some(r), .. } => regions::lock_or_clear(&ctx, &puzzle, &r, true, false, false)?,
+        Cmd::Lock { puzzle, region: Some(r), remove, json, .. } => regions::lock_or_clear(&ctx, &puzzle, &r, false, remove, json)?,
+        Cmd::Clear { puzzle, slot, all, .. } => {
             let (mut p, f) = ctx.load(&puzzle)?;
             if slot.is_none() && !all {
                 bail!("give a slot, or --all to clear every letter");
@@ -1127,7 +1147,7 @@ fn run(cli: Cli) -> Result<i32> {
             print_marks(&p, json, &format!("{} the picture at {x},{y}.", if added { "Set" } else { "Removed" }))?;
         }
 
-        Cmd::Lock { puzzle, target, to, all_filled, clear_all, remove, json } => {
+        Cmd::Lock { puzzle, target, to, all_filled, clear_all, remove, json, .. } => {
             let (mut p, f) = ctx.load(&puzzle)?;
             let t = match (all_filled, clear_all, target) {
                 (true, _, _) => edit::LockTarget::AllFilled,
@@ -1212,6 +1232,8 @@ fn run(cli: Cli) -> Result<i32> {
             }
         }
         Cmd::Wordlist { cmd } => wordlist::run(cmd)?,
+        Cmd::Lists { cmd: None, json } => lists::show(json)?,
+        Cmd::Lists { cmd: Some(cmd), .. } => lists::run(cmd)?,
         Cmd::Fill(cmd) => fill::run(cmd, &ctx)?,
         Cmd::Stats { puzzle, rules, json } => {
             let (p, _) = ctx.load(&puzzle)?;

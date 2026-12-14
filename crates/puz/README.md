@@ -4,7 +4,7 @@
 
 - A puzzle is one JSON file.
 - Every editing command reads or changes one file. It needs nothing else: no account and no server.
-- The fill engine is built in: `puz fill`, `puz autofill`, `puz check` and the other [fill commands](#fill) fill a grid and check it. They need a word list, which puz downloads once (see [The word list](#the-word-list)).
+- [Swords Fill](../swords-fill) is built in. `puz fill`, `puz autofill`, `puz check` and the other [fill commands](#fill) fill a grid and check it. They need a word list, which puz downloads once (see [The word list](#the-word-list)).
 - `puz publish` puts a finished puzzle on a Swords solving site and gives you a link to share.
 - Commands that report results take `--json`, so a script can read them.
 
@@ -128,26 +128,30 @@ To move a region: `puz copy my-puzzle.json 0,0 4,2 | puz paste my-puzzle.json 10
 | `puz update` | Get the newest puz. |
 | `puz wordlist install\|update\|status\|remove` | Download, refresh, show or delete the word list for the fill commands. See [The word list](#the-word-list). |
 | `puz wordlist use FILE` | Use your own word list file in place of the download. |
+| `puz lists [add\|enable\|disable\|remove\|why]` | Add more word lists next to the main one; fill uses them all. See [More word lists](#more-word-lists). |
 | `puz fill`, `autofill`, `check`, `status`, ... | Fill and check a grid. See [Fill](#fill). |
 
 ## Fill
 
-The fill commands work on one puzzle file. They need a word list (see below); `crosswordese` and `collisions` do not. Each takes `--json`. The engine commands also take `--min-score N` (default 50), `--wordlist FILE` (an extra `word;score` list; repeat for more), `--no-default-list` (use only `--wordlist` files) and `--yes` (download the word list without asking).
+The fill commands use [Swords Fill](../swords-fill) and work on one puzzle file. They need a word list (see below); `crosswordese` and `collisions` do not. Each takes `--json`. The engine commands also take `--min-score N` (default 50), `--wordlist FILE` (an extra `word;score` list; repeat for more), `--no-default-list` (use only `--wordlist` files) and `--yes` (download the word list without asking).
 
 | Command | What it does |
 |---|---|
 | `puz fill PUZZLE [--timeout S] [--variant N] [--write]` | Fill the empty squares with the raw engine. On failure, show where the grid is stuck. |
+| `puz fill PUZZLE --trace [--variant N] [--json]` | Show how the search thinks. It runs the letter-branching search with seed N and prints its first 200 events in order: the square chosen, the letter tried, the words each crossing answer lost, each dead end and step back, and the fill. The same seed gives the same trace. It writes nothing. |
 | `puz autofill PUZZLE [--seconds S] [--relax-to N] [--no-blocks] [--write]` | Fill with good words, then work on the weak spots. Use this one to fill. |
 | `puz check PUZZLE [--threshold N]` | Count the words that fit each answer, given its crossings. Fast, no search. |
 | `puz status PUZZLE [--timeout S]` | Is the grid fillable? Searches for one full fill and writes nothing. It also prints the grid's flexibility: an estimate of how much room the empty squares have (roomy, tight or overconstrained; below 1 means the grid probably has no fill). |
+| `puz regions PUZZLE [--why] [--seconds S] [--no-check]` | The room map. Splits the grid into regions that meet at only a few answers (border answers), and lists them toughest first with their room: the estimated fills per empty square (under 1.20 is tough). Then checks, region by region, whether the grid can be filled, and names a region with no fill and the answers that block it. `--why` explains each trouble area and, when the grid has no fill, names the black squares that add the most room. Black squares set the regions, not letters, so they stay put while you fill. |
+| `puz blocks PUZZLE [--region N] [--limit 3] [--verify 3] [--seconds S]` | Black squares that give a stuck grid more room. Tries every legal place for a black square and its symmetric partner (no 1- or 2-letter answers, every square in two answers, the grid in one piece) and ranks them by the room after. Shows each region's room before and after, the change in answers and the new 3-letter answers. The best `--verify` get the fill check. Writes nothing: add one with `puz block`. |
 | `puz viable PUZZLE SLOT [--limit N] [--fills]` | Which words in an answer can be part of a full fill. |
 | `puz find-spot PUZZLE WORD` | Every answer a word fits, and whether the grid still fills with it there. |
 | `puz candidates PUZZLE SLOT [--limit N]` | Words that fit an answer (41a, 17d or 5,7,across). |
 | `puz forced PUZZLE [--write [SLOT\|x,y]]` | Letters and words with only one choice left. |
-| `puz suggest-blocks PUZZLE [--apply N]` | Black squares that make a stuck grid fill. |
+| `puz suggest-blocks PUZZLE [--apply N] [--max-pairs N] [--add-only] [--remove-only] [--max-removals N]` | Black squares to add or remove. A stuck grid: the fewest black squares that make it fill (one symmetric pair, then two, then three). Any grid: the black squares it can lose and still fill, cheater squares first. `--apply N` adds or removes every square of suggestion N. `--json` gives each suggestion's `kind` (`add` or `remove`), `squares`, `status`, `cheater`, and the flexibility before and after. |
 | `puz pattern PUZZLE [--blocks N] [--entry x,y,across=WORD] [--write [N]]` | Build black-square patterns around the answers and rank the ones that fill. |
 | `puz trim-blocks PUZZLE --to N [--write]` | Remove black squares in symmetric pairs while the grid still fills. |
-| `puz crosswordese PUZZLE` (or `--list`) | Short answers that published puzzles use all the time. |
+| `puz crosswordese PUZZLE` (or `--list`) | Answers you see mostly in crosswords (ETUI, ERNE). |
 | `puz green-paint PUZZLE` | Multiword answers that may not be a real phrase (GREENPAINT). |
 | `puz collisions [PATH ...] [--recursive]` | Answers that repeat across puzzle files or folders. |
 | `puz words [ban\|like\|forget\|check WORD ...]` | Your banned words (never in new fill) and liked words (always allowed). Kept in `words.json` beside your profile. |
@@ -161,6 +165,38 @@ puz has no word list built in. The fill commands use [Spread the Word(list)](htt
 - `puz wordlist install` downloads it (asking for it by name is the yes). `puz wordlist update` downloads it again. `puz wordlist status [--json]` shows the file, size, number of entries and download date. `puz wordlist remove` deletes it.
 - `puz wordlist use FILE` uses your own list (one `word;score` per line, score 0 to 100) in place of the download. puz reads the file where it is. `puz wordlist remove` goes back to the download.
 - The list lives in the puz data folder: `$PUZ_DATA_DIR`, else `$XDG_DATA_HOME/puz`, else `~/.local/share/puz` (`%LOCALAPPDATA%\puz` on Windows).
+
+### More word lists
+
+Have other word lists? Add them next to the main one, and fill uses them all:
+
+```sh
+puz lists                          # your lists: number, on or off, answers, scale, credit
+puz lists add nediger.txt          # add a list (add it again after you change the file)
+puz lists disable 2                # by number or name; enable turns it back on
+puz lists why etui "I can't tell you"   # where a word's score comes from
+puz lists remove 2                 # delete puz's copy
+```
+
+```text
+$ puz lists add theme-words.txt
+Added theme-words: 1,204 answers, on.
+Scale: 0-60, because it has no scores, so each answer counts as 50 (fine).
+  Another scale: puz lists add theme-words.txt --scale 0-100 (or nediger, grawlix)
+```
+
+- **Formats.** One answer per line: `oreo;50`, `oreo;50;a note` (the note shows in `why`), `oreo<TAB>50`, `oreo,50`, or just `oreo` (counts as 50). Answers may hold letters, spaces, hyphens and apostrophes; puz says how many lines it left out.
+- **Scale.** Lists score words in different ways, so puz maps each list onto one scale (Spread the Word(list)'s: 50 is fine, 55 the top, under 50 weak). It works out the scale from the file and says what it chose: `0-60` (scores already like Spread the Word(list)'s, or no scores), `0-100` (50 is fine), `nediger` or `grawlix`. Change it with `--scale`, which also takes rules such as `99=55,51@7+=50,51=45` (`RAW[-RAW][@LEN[-LEN|+]]=SCORE`, first match wins). puz keeps a scale you chose when you add the file again.
+- **Merge.** Your own words win: liked words get the top score (60), banned words never go in (`puz words`). Then each answer gets its best score among the lists that are on.
+- **Storage.** puz keeps a copy of each list in `lists` in the puz data folder, with its details in `lists.json`, and saves the merged view, so the next fill reads one file. `--name`, `--author` and `--license` set the name and credit.
+
+Known lists:
+
+- [Nediger](https://codeberg.org/bewilderingly/Nediger-list) by bewilderingly (MIT). 99 is 55; 51 is 50 from 7 letters and 45 under that; 25 is 40; 49 (racy) is 10.
+- [Grawlix](https://github.com/jkugelman/grawlix)'s merged export, on its 0-60 scale. It mixes lists under different licenses, some noncommercial, so keep it for personal use.
+
+Rescoring each list onto one scale and merging them is an idea from Grawlix by John Kugelman (MIT); no Grawlix code is used.
+
 
 ## Puzzle files
 
@@ -390,8 +426,9 @@ The Swords code is the `swords-client` library in `crates/swords`.
 ## Source layout
 
 - `crates/puz-core`: the library. The puzzle file model and everything that works on one puzzle file: edits, scenes, `.jpz` and `.puz`, export, stats, PNG and PDF, the profile and the built-in guides.
-- `crates/puz-fill`: the fill engine library: word lists, checks, fill, autofill, black-square patterns and word quality. No disk or network, so it also builds for WebAssembly. It has no word list built in (the `bundled-wordlist` feature builds in a file named by `PUZ_FILL_WORDLIST` at build time). Its tests that need a list skip unless `PUZ_FILL_WORDLIST` names one.
+- `crates/swords-fill`: the fill engine library: word lists, checks, fill, autofill, black-square patterns and word quality. No disk or network, so it also builds for WebAssembly. It has no word list built in (the `bundled-wordlist` feature builds in a file named by `PUZ_FILL_WORDLIST` at build time). Its tests that need a list skip unless `PUZ_FILL_WORDLIST` names one.
 - `vendor/ingrid_core`: the search under the fill engine, [ingrid_core](https://github.com/rf-/ingrid_core) by Ryan Fitzgerald (MIT), without its built-in word list.
+- `crates/swords-fill/src/letters.rs`: a second fill search that autofill runs beside Ingrid's. It branches on one letter at a time. Our own code, on ideas from [Orca](https://rainjacket.github.io/orca-solver) by John Hawksley (MIT).
 - `crates/puz`: the `puz` command. It parses input, calls `puz-core` and prints the result.
 - `crates/swords` (package `swords-client`): the Swords library: the site calls, the keys, sign-in and setup.
 

@@ -27,8 +27,10 @@ use crate::util::{build_glyph_counts_by_cell, GlyphCountsByCell};
 /// slot, we should stick with the previous one instead of switching (per Balafoutis).
 pub const ADAPTIVE_BRANCHING_THRESHOLD: f32 = 0.15;
 
-/// How many times should we loop before checking whether we've passed our deadline?
-pub const INTERRUPT_FREQUENCY: usize = 10;
+/// How many times should we loop before checking whether we've passed our deadline? Every
+/// time: on a big grid one step can take a long time on a busy machine, and reading the clock is
+/// cheap next to a step.
+pub const INTERRUPT_FREQUENCY: usize = 1;
 
 /// How much do we decrease the weight of each crossing every time we wipe out a domain?
 /// The lower this is, the more we prioritize recent information over older information.
@@ -527,6 +529,13 @@ pub enum FillFailure {
     ExceededBacktrackLimit(usize),
 }
 
+/// puz: search steps used so far over all restarts, and the most allowed (None: no limit).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StepBudget {
+    pub used: usize,
+    pub max: Option<usize>,
+}
+
 /// Search for a valid fill for the given grid, bailing out if we reach the deadline or the
 /// specified number of backtracks. We receive some state as arguments that can be shared between
 /// multiple retries of the same overall search attempt.
@@ -539,6 +548,7 @@ pub fn find_fill_for_seed(
     rng_seed: u64,
     crossing_weights: &mut [f32],
     elimination_sets: &mut [EliminationSet],
+    budget: &mut StepBudget,
 ) -> Result<FillSuccess, FillFailure> {
     let start = Instant::now();
     let mut rng: SmallRng = SeedableRng::seed_from_u64(rng_seed);
@@ -567,6 +577,13 @@ pub fn find_fill_for_seed(
     //   abandon the fill attempt if we can't.
     loop {
         statistics.states += 1;
+
+        // puz: a work budget in search steps. Unlike the deadline, it gives the same result on a
+        // slow or busy machine.
+        if budget.max.is_some_and(|max| budget.used >= max) {
+            return Err(FillFailure::Timeout);
+        }
+        budget.used += 1;
 
         if statistics.states % INTERRUPT_FREQUENCY == 0 {
             if let Some(deadline) = deadline {
@@ -737,6 +754,8 @@ pub struct FillDiagnostics {
     pub crossing_weights: Vec<f32>,
     /// Undecayed total blame each crossing received across all domain wipeouts.
     pub wipeout_totals: Vec<f32>,
+    /// Search steps used, over all restarts.
+    pub steps: usize,
 }
 
 /// Like `find_fill`, but also returns the crossing weights the search learned, which show where
@@ -749,9 +768,10 @@ pub fn find_fill_with_diagnostics(
 ) -> (Result<FillSuccess, FillFailure>, FillDiagnostics) {
     WIPEOUT_TOTALS.with(|t| *t.borrow_mut() = vec![0.0; config.crossing_count]);
     let mut weights_out: Vec<f32> = Vec::new();
-    let result = find_fill_inner(config, timeout, elimination_sets, &mut weights_out, 0);
+    let mut budget = StepBudget::default();
+    let result = find_fill_inner(config, timeout, elimination_sets, &mut weights_out, 0, false, &mut budget);
     let wipeout_totals = WIPEOUT_TOTALS.with(|t| std::mem::take(&mut *t.borrow_mut()));
-    (result, FillDiagnostics { crossing_weights: weights_out, wipeout_totals })
+    (result, FillDiagnostics { crossing_weights: weights_out, wipeout_totals, steps: budget.used })
 }
 
 /// Like `find_fill_with_diagnostics`, but starts from another random seed, so it can find a
@@ -761,11 +781,36 @@ pub fn find_fill_variant_with_diagnostics(
     timeout: Option<Duration>,
     variant: u64,
 ) -> (Result<FillSuccess, FillFailure>, FillDiagnostics) {
+    find_fill_variant_with_options(config, timeout, variant, false)
+}
+
+/// puz: like `find_fill_variant_with_diagnostics`; with `uncapped` set the search never restarts
+/// (no backtrack cap), so a long search or a proof that no fill exists can run to the end.
+pub fn find_fill_variant_with_options(
+    config: &GridConfig,
+    timeout: Option<Duration>,
+    variant: u64,
+    uncapped: bool,
+) -> (Result<FillSuccess, FillFailure>, FillDiagnostics) {
+    find_fill_variant_with_budget(config, timeout, variant, uncapped, None)
+}
+
+/// puz: like `find_fill_variant_with_options`, with a work budget: the search stops (as a
+/// timeout) after `max_states` search steps, counted over all restarts. The same budget gives the
+/// same result on any machine, however busy it is.
+pub fn find_fill_variant_with_budget(
+    config: &GridConfig,
+    timeout: Option<Duration>,
+    variant: u64,
+    uncapped: bool,
+    max_states: Option<usize>,
+) -> (Result<FillSuccess, FillFailure>, FillDiagnostics) {
     WIPEOUT_TOTALS.with(|t| *t.borrow_mut() = vec![0.0; config.crossing_count]);
     let mut weights_out: Vec<f32> = Vec::new();
-    let result = find_fill_inner(config, timeout, None, &mut weights_out, variant);
+    let mut budget = StepBudget { used: 0, max: max_states };
+    let result = find_fill_inner(config, timeout, None, &mut weights_out, variant, uncapped, &mut budget);
     let wipeout_totals = WIPEOUT_TOTALS.with(|t| std::mem::take(&mut *t.borrow_mut()));
-    (result, FillDiagnostics { crossing_weights: weights_out, wipeout_totals })
+    (result, FillDiagnostics { crossing_weights: weights_out, wipeout_totals, steps: budget.used })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -775,6 +820,8 @@ fn find_fill_inner(
     elimination_sets: Option<&mut [EliminationSet]>,
     weights_out: &mut Vec<f32>,
     variant: u64,
+    uncapped: bool,
+    budget: &mut StepBudget,
 ) -> Result<FillSuccess, FillFailure> {
     let start = Instant::now();
     let deadline = timeout.map(|timeout| start + timeout);
@@ -848,7 +895,7 @@ fn find_fill_inner(
 
     // We cap the number of backtracks for each retry so that we don't get hung up for too long on a
     // bad starting point.
-    let mut max_backtracks: usize = 500;
+    let mut max_backtracks: usize = if uncapped { usize::MAX } else { 500 };
 
     // Now keep trying to fill the grid until we either succeed or run out of time. Each attempt has
     // a slightly larger `max_backtracks` value in addition to having a new RNG seed.
@@ -862,6 +909,7 @@ fn find_fill_inner(
             variant.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(retry_num),
             &mut crossing_weights,
             elimination_sets,
+            budget,
         );
         weights_out.clone_from(&crossing_weights);
         match attempt {
@@ -874,7 +922,8 @@ fn find_fill_inner(
             }
             Err(FillFailure::ExceededBacktrackLimit(_backtrack_count)) => {
                 // Ensure that we always increase `max_backtracks` by at least 1.
-                max_backtracks = (max_backtracks + 1)
+                max_backtracks = max_backtracks
+                    .saturating_add(1)
                     .max((max_backtracks as f32 * RETRY_GROWTH_FACTOR) as usize);
             }
             other_error => {

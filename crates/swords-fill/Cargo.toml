@@ -1,6 +1,7 @@
 [package]
-name = "puz-fill"
-description = "The crossword fill engine for puz: word lists, grid checks, fill, autofill, black-square patterns and word quality. No disk or network, so it also builds for WebAssembly."
+name = "swords-fill"
+description = "Swords Fill, the crossword fill engine for puz and the Swords builder"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +16,8 @@ anyhow.workspace = true
 ingrid_core = { version = "2.0.0", path = "../../vendor/ingrid_core" }
 # Instant that works in a browser too (std's Instant panics on wasm32-unknown-unknown).
 instant = { version = "0.1.12", features = ["wasm-bindgen"] }
+# Fast hash maps for the letter search's word index.
+rustc-hash = "2"
 # The puzzle file model. The `swords` feature (publishing, network) stays off here.
 puz-core = { path = "../puz-core", default-features = false, features = ["pdf"] }
 serde.workspace = true

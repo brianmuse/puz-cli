@@ -148,7 +148,9 @@ pub struct GridConfig<'a> {
 
 /// A struct that owns a copy of each piece of information needed by `GridConfig`.
 pub struct OwnedGridConfig {
-    pub word_list: WordList,
+    /// puz: shared, read-only after the config is built, so many searches use one list. A config
+    /// whose grid needs a new hidden word or letter gets its own copy (`Arc::make_mut`).
+    pub word_list: Arc<WordList>,
     pub fill: Vec<Option<GlyphId>>,
     pub slot_configs: Vec<SlotConfig>,
     pub slot_options: Vec<Vec<WordId>>,
@@ -185,19 +187,57 @@ pub fn sort_slot_options(
     slot_configs: &[SlotConfig],
     slot_options: &mut [Vec<WordId>],
 ) {
+    sort_slot_options_weighted(word_list, slot_configs, slot_options, 0.0);
+}
+
+/// The word-list score where a word stops being weak (puz: `words::GOOD`).
+pub const WEAK_BELOW: u16 = 50;
+
+/// puz: the weight of a word in the quality-weighted counts: 1 for a word at 50 or more, and
+/// e^(beta * (score - 50) / 10) under 50. So a word 10 points under 50 counts as e^-beta of a good
+/// word. Good words all count 1: a bonus for 55 over 50 made tight grids (all good words, at a
+/// quality floor) much slower to fill on the benchmark.
+#[must_use]
+pub fn quality_weight(score: u16, beta: f32) -> f32 {
+    if score >= WEAK_BELOW {
+        return 1.0;
+    }
+    (beta * (f32::from(score) - f32::from(WEAK_BELOW)) / 10.0).exp()
+}
+
+/// puz: `sort_slot_options` with quality-weighted counts. With `beta` > 0, each crossing word
+/// counts by its quality (`quality_weight`), not as 1, and the word's own weight joins the fill
+/// score as one more term. So a word whose crossings leave mostly good words goes first, and a
+/// weak word goes later. `beta` = 0 is Ingrid's own order.
+#[allow(clippy::cast_lossless, clippy::cast_precision_loss)]
+pub fn sort_slot_options_weighted(
+    word_list: &WordList,
+    slot_configs: &[SlotConfig],
+    slot_options: &mut [Vec<WordId>],
+    beta: f32,
+) {
+    if beta > 0.0 {
+        sort_weighted(word_list, slot_configs, slot_options, beta);
+        return;
+    }
     // To calculate the fillability score for each word, we need statistics about which letters are
     // most likely to appear in each position for each slot.
-    let glyph_counts_by_cell_by_slot: Vec<_> = slot_configs
+    let par = parallel_worth_it(slot_options);
+    let mut glyph_counts_by_cell_by_slot: Vec<_> = vec![Vec::new(); slot_configs.len()];
+    for_each_slot(par, &mut glyph_counts_by_cell_by_slot, |i, out| {
+        let slot_config = &slot_configs[i];
+        *out = build_glyph_counts_by_cell(word_list, slot_config.length, &slot_options[slot_config.id]);
+    });
+
+    // puz: log10 of each count once, not once per word (the same values, so the same order).
+    let log_counts: Vec<Vec<Vec<f32>>> = glyph_counts_by_cell_by_slot
         .iter()
-        .map(|slot_config| {
-            build_glyph_counts_by_cell(word_list, slot_config.length, &slot_options[slot_config.id])
-        })
+        .map(|cells| cells.iter().map(|c| c.iter().map(|&n| (n as f32).log10()).collect()).collect())
         .collect();
 
-    // Now we can actually sort the options.
-    for slot_idx in 0..slot_configs.len() {
+    // Now we can actually sort the options. puz: each slot on its own, so several at once.
+    for_each_slot(par, slot_options, |slot_idx, slot_options| {
         let slot_config = &slot_configs[slot_idx];
-        let slot_options = &mut slot_options[slot_idx];
 
         slot_options.sort_by_cached_key(|&option| {
             let word = &word_list.words[slot_config.length][option];
@@ -212,12 +252,7 @@ pub fn sort_slot_options(
                 .iter()
                 .zip(&word.glyphs)
                 .map(|(crossing, &glyph)| match crossing {
-                    Some(crossing) => {
-                        let crossing_counts_by_cell =
-                            &glyph_counts_by_cell_by_slot[crossing.other_slot_id];
-
-                        (crossing_counts_by_cell[crossing.other_slot_cell][glyph] as f32).log10()
-                    }
+                    Some(crossing) => log_counts[crossing.other_slot_id][crossing.other_slot_cell][glyph],
                     None => 0.0,
                 })
                 .fold(0.0, |a, b| a + b)
@@ -230,7 +265,86 @@ pub fn sort_slot_options(
                 + ((word.letter_score as f32) * 5.0) as i64
                 + ((word.score as f32) * 5.0) as i64)
         });
+    });
+}
+
+/// puz: run `f` on each slot's item, on up to 4 threads when `par` (not in WebAssembly). Each
+/// item is worked on by itself, so the result is the same as one at a time.
+fn for_each_slot<T: Send>(par: bool, items: &mut [T], f: impl Fn(usize, &mut T) + Sync) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let n = if par { crate::util::build_threads().min(items.len()) } else { 1 };
+        if n > 1 {
+            let next = std::sync::Mutex::new(items.iter_mut().enumerate());
+            std::thread::scope(|s| {
+                for _ in 0..n {
+                    s.spawn(|| loop {
+                        let item = next.lock().unwrap().next();
+                        let Some((i, x)) = item else { break };
+                        f(i, x);
+                    });
+                }
+            });
+            return;
+        }
     }
+    let _ = par;
+    for (i, x) in items.iter_mut().enumerate() {
+        f(i, x);
+    }
+}
+
+/// puz: whether sorting these options is big enough work to share out over threads (a big
+/// grid's first config, not a small refill area).
+fn parallel_worth_it(slot_options: &[Vec<WordId>]) -> bool {
+    slot_options.iter().map(Vec::len).sum::<usize>() >= 200_000
+}
+
+/// The weighted sort (`sort_slot_options_weighted` with `beta` > 0). Same key as Ingrid's, with
+/// two changes: each crossing count is a sum of word weights, and the word's own weight is one
+/// more term of the fill score (log10 of the weight, so the key stays a log of "weighted fills";
+/// 0 for a good word, negative for a weak one).
+#[allow(clippy::cast_lossless, clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn sort_weighted(word_list: &WordList, slot_configs: &[SlotConfig], slot_options: &mut [Vec<WordId>], beta: f32) {
+    // Weight per score: the list's scores are small whole numbers, so look them up.
+    let weight: Vec<f32> = (0..256u16).map(|s| quality_weight(s, beta)).collect();
+    let w_of = |score: u16| weight.get(score as usize).copied().unwrap_or_else(|| quality_weight(score, beta));
+    let par = parallel_worth_it(slot_options);
+    let mut counts: Vec<Vec<Vec<f32>>> = vec![Vec::new(); slot_configs.len()];
+    for_each_slot(par, &mut counts, |i, v| {
+        let sc = &slot_configs[i];
+        *v = vec![vec![0.0f32; word_list.glyphs.len()]; sc.length];
+        for &id in &slot_options[sc.id] {
+            let word = &word_list.words[sc.length][id];
+            let w = w_of(word.score);
+            for (cell, &glyph) in word.glyphs.iter().enumerate() {
+                v[cell][glyph] += w;
+            }
+        }
+    });
+    // puz: each log10 once (the same values as per word, so the same order).
+    let log_counts: Vec<Vec<Vec<f32>>> = counts.iter().map(|cells| cells.iter().map(|c| c.iter().map(|n| n.log10()).collect()).collect()).collect();
+    let log_weight: Vec<f32> = weight.iter().map(|w| w.log10()).collect();
+    let log_w_of = |score: u16| log_weight.get(score as usize).copied().unwrap_or_else(|| w_of(score).log10());
+    for_each_slot(par, slot_options, |i, options| {
+        let sc = &slot_configs[i];
+        options.sort_by_cached_key(|&option| {
+            let word = &word_list.words[sc.length][option];
+            let cross: f32 = sc
+                .crossings
+                .iter()
+                .zip(&word.glyphs)
+                .map(|(crossing, &glyph)| match crossing {
+                    // A weighted count under 1 (only weak words fit) adds a negative log: that
+                    // letter is worse than one good crossing word. No word at all: -inf, last.
+                    Some(c) => log_counts[c.other_slot_id][c.other_slot_cell][glyph],
+                    None => 0.0,
+                })
+                .sum();
+            let fill_score = (cross + log_w_of(word.score)) / (sc.length as f32);
+            -((fill_score * 900.0) as i64 + ((word.letter_score as f32) * 5.0) as i64 + ((word.score as f32) * 5.0) as i64)
+        });
+    });
 }
 
 /// A struct identifying a specific slot in the grid.
@@ -438,8 +552,6 @@ pub fn generate_slot_options(
     filter_pattern: Option<&Regex>,
     allowed_word_ids: Option<&HashSet<WordId>>,
 ) -> Vec<WordId> {
-    let length = entry_fill.len();
-
     // If the slot is fully specified, we need to either use an existing word or create a new
     // (hidden) one.
     let complete_fill: Option<Vec<GlyphId>> = entry_fill.iter().copied().collect();
@@ -454,6 +566,21 @@ pub fn generate_slot_options(
 
         vec![word_id]
     } else {
+        filter_slot_options(word_list, entry_fill, min_score, filter_pattern, allowed_word_ids)
+    }
+}
+
+/// puz: the words of the list that fit a slot that is not complete (the read-only part of
+/// `generate_slot_options`).
+pub fn filter_slot_options(
+    word_list: &WordList,
+    entry_fill: &[Option<GlyphId>],
+    min_score: u16,
+    filter_pattern: Option<&Regex>,
+    allowed_word_ids: Option<&HashSet<WordId>>,
+) -> Vec<WordId> {
+    let length = entry_fill.len();
+    {
         let options: Vec<WordId> = (0..word_list.words[length].len())
             .filter(|&word_id| {
                 let word = &word_list.words[length][word_id];
@@ -515,28 +642,117 @@ pub fn generate_all_slot_options(
 /// Generate an `OwnedGridConfig` representing a grid with specified entries.
 #[must_use]
 pub fn generate_grid_config<'a>(
-    mut word_list: WordList,
+    word_list: WordList,
     entries: &'a [SlotSpec],
     raw_fill: &'a [Option<String>],
     width: usize,
     height: usize,
     min_score: u16,
 ) -> OwnedGridConfig {
+    generate_grid_config_weighted(word_list, entries, raw_fill, width, height, min_score, 0.0)
+}
+
+/// puz: `generate_grid_config` with the options sorted by `sort_slot_options_weighted`.
+#[must_use]
+pub fn generate_grid_config_weighted<'a>(
+    word_list: WordList,
+    entries: &'a [SlotSpec],
+    raw_fill: &'a [Option<String>],
+    width: usize,
+    height: usize,
+    min_score: u16,
+    beta: f32,
+) -> OwnedGridConfig {
+    generate_grid_config_shared(Arc::new(word_list), entries, raw_fill, width, height, min_score, beta)
+}
+
+/// puz: add the letters and (hidden) words this grid's given entries need to the list, so a
+/// config built from it later needs no copy. Copies the list only when something is missing and
+/// the list is shared.
+pub fn prepare_shared_word_list(word_list: &mut Arc<WordList>, entries: &[SlotSpec], raw_fill: &[Option<String>], width: usize) {
+    let (slot_configs, _) = generate_slot_configs(entries);
+    let mut fill: Vec<Option<GlyphId>> = Vec::with_capacity(raw_fill.len());
+    for cell in raw_fill {
+        fill.push(cell.as_ref().map(|c| {
+            let ch = c.chars().next().unwrap();
+            match word_list.glyph_id_by_char.get(&ch) {
+                Some(&g) => g,
+                None => Arc::make_mut(word_list).glyph_id_for_char(ch),
+            }
+        }));
+    }
+    for slot in &slot_configs {
+        let entry_fill = slot.fill(&fill, width);
+        if let Some(complete) = entry_fill.iter().copied().collect::<Option<Vec<GlyphId>>>() {
+            let word: String = complete.iter().map(|&g| word_list.glyphs[g]).collect();
+            if !word_list.word_id_by_string.contains_key(&word) {
+                Arc::make_mut(word_list).get_word_id_or_add_hidden(&word);
+            }
+        }
+    }
+}
+
+/// puz: `generate_grid_config_weighted` on a shared word list. The list is copied only when the
+/// grid needs a letter or word it lacks (call `prepare_shared_word_list` first to avoid that).
+#[must_use]
+pub fn generate_grid_config_shared<'a>(
+    word_list: Arc<WordList>,
+    entries: &'a [SlotSpec],
+    raw_fill: &'a [Option<String>],
+    width: usize,
+    height: usize,
+    min_score: u16,
+    beta: f32,
+) -> OwnedGridConfig {
+    generate_grid_config_sorted(word_list, entries, raw_fill, width, height, min_score, Some(beta))
+}
+
+/// puz: `generate_grid_config_shared`, with the options sorted by `sort_slot_options_weighted` at
+/// `beta`, or (None) left in word-list order: enough for work that does not depend on the order,
+/// such as the crossing check and the flexibility estimate.
+#[must_use]
+pub fn generate_grid_config_sorted<'a>(
+    mut word_list: Arc<WordList>,
+    entries: &'a [SlotSpec],
+    raw_fill: &'a [Option<String>],
+    width: usize,
+    height: usize,
+    min_score: u16,
+    beta: Option<f32>,
+) -> OwnedGridConfig {
+    prepare_shared_word_list(&mut word_list, entries, raw_fill, width);
     let (slot_configs, crossing_count) = generate_slot_configs(entries);
 
     let fill: Vec<Option<GlyphId>> = raw_fill
         .iter()
-        .map(|cell_str| {
-            cell_str
-                .as_ref()
-                .map(|cell_str| word_list.glyph_id_for_char(cell_str.chars().next().unwrap()))
+        .map(|cell_str| cell_str.as_ref().map(|cell_str| word_list.glyph_id_by_char[&cell_str.chars().next().unwrap()]))
+        .collect();
+
+    // Slots with the same letters and score cutoff (and no pattern) have the same words: filter
+    // the list once for each.
+    let mut memo: HashMap<(Vec<Option<GlyphId>>, u16), Vec<WordId>> = HashMap::new();
+    let mut slot_options: Vec<Vec<WordId>> = slot_configs
+        .iter()
+        .map(|slot| {
+            let entry_fill = slot.fill(&fill, width);
+            let min = slot.min_score_override.unwrap_or(min_score);
+            match entry_fill.iter().copied().collect::<Option<Vec<GlyphId>>>() {
+                Some(complete) => {
+                    let word: String = complete.iter().map(|&g| word_list.glyphs[g]).collect();
+                    vec![word_list.word_id_by_string[&word]]
+                }
+                None if slot.filter_pattern.is_none() => memo
+                    .entry((entry_fill, min))
+                    .or_insert_with_key(|(ef, _)| filter_slot_options(&word_list, ef, min, None, None))
+                    .clone(),
+                None => filter_slot_options(&word_list, &entry_fill, min, slot.filter_pattern.as_ref(), None),
+            }
         })
         .collect();
 
-    let mut slot_options =
-        generate_all_slot_options(&mut word_list, &fill, &slot_configs, width, min_score);
-
-    sort_slot_options(&word_list, &slot_configs, &mut slot_options);
+    if let Some(beta) = beta {
+        sort_slot_options_weighted(&word_list, &slot_configs, &mut slot_options, beta);
+    }
 
     OwnedGridConfig {
         word_list,
@@ -740,5 +956,18 @@ mod serde_tests {
                 length: 12,
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod weight_tests {
+    use crate::grid_config::quality_weight;
+
+    #[test]
+    fn test_quality_weight() {
+        assert!((quality_weight(50, 3.0) - 1.0).abs() < 1e-6);
+        assert!((quality_weight(40, 3.0) - (-3.0f32).exp()).abs() < 1e-6);
+        assert!((quality_weight(60, 3.0) - 1.0).abs() < 1e-6);
+        assert!((quality_weight(10, 0.0) - 1.0).abs() < 1e-6);
     }
 }

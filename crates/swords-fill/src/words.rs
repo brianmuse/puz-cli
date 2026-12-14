@@ -28,6 +28,52 @@ pub trait Source: Send + Sync {
     fn choices(&self) -> Arc<Choices>;
     /// Uses and uses in the last 10 years, per answer seen 3+ times. None without a history.
     fn history_counts(&self) -> Option<&'static HashMap<String, (u32, u32)>>;
+    /// How often published puzzles ran an answer (`norm` form), for ranking fills. None: not known.
+    fn freshness(&self, n: &str) -> Option<Fresh> {
+        fresh_from_counts(self.history_counts(), n)
+    }
+}
+
+/// How often published puzzles ran an answer: the history's freshness bands, folded to three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fresh {
+    /// A debut or rare answer (under 3 uses).
+    New,
+    Common,
+    /// Among the answers published puzzles use most.
+    Overused,
+}
+
+impl Fresh {
+    /// A band name from the history reports: debut, rare, common or overused.
+    pub fn from_band(band: &str) -> Option<Fresh> {
+        match band {
+            "debut" | "rare" | "new" => Some(Fresh::New),
+            "common" => Some(Fresh::Common),
+            "overused" => Some(Fresh::Overused),
+            _ => None,
+        }
+    }
+}
+
+/// Uses at or above this make an answer overused when its band comes from the counts alone: about
+/// the most-used 0.1% of answers (the history's own line is a percentile like that).
+pub const OVERUSED_USES: u32 = 2000;
+
+/// An answer's band from the history counts (answers seen 3+ times). None without a history.
+pub fn fresh_from_counts(hist: Option<&HashMap<String, (u32, u32)>>, n: &str) -> Option<Fresh> {
+    Some(match hist?.get(n).map(|c| c.0) {
+        None => Fresh::New,
+        Some(u) if u >= OVERUSED_USES => Fresh::Overused,
+        Some(u) if u < 3 => Fresh::New,
+        Some(_) => Fresh::Common,
+    })
+}
+
+/// An answer's band (any case; letters only count), from the host's source. None: not known.
+pub fn freshness(word: &str) -> Option<Fresh> {
+    SOURCE.get().and_then(|s| s.freshness(&norm(word)))
 }
 
 static SOURCE: OnceLock<Box<dyn Source>> = OnceLock::new();
@@ -255,6 +301,15 @@ impl Judge {
     }
     pub fn score(&self, normalized: &str, list_score: u16) -> i32 {
         judge_with(&normalized.to_ascii_uppercase(), Some(list_score), &self.choices, self.hist).score
+    }
+    /// The choices this judge uses (to tell when a cache of its scores is out of date), and
+    /// whether it has history counts.
+    pub fn basis(&self) -> (&Arc<Choices>, bool) {
+        (&self.choices, self.hist.is_some())
+    }
+    /// `judge(word, list_score)`, for a word already in `norm` form (upper case letters).
+    pub fn judge_norm(&self, n: &str, list_score: Option<u16>) -> Quality {
+        judge_with(n, list_score, &self.choices, self.hist)
     }
     pub fn banned(&self, normalized: &str) -> bool {
         !self.choices.banned.is_empty() && self.choices.banned.contains(&normalized.to_ascii_uppercase())

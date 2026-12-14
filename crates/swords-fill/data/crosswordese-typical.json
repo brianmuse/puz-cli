@@ -1,0 +1,58 @@
+{
+  "source": "published puzzles in the puzzle history (xwh/scripts/crosswordese_benchmark.py)",
+  "from": "2021-12-14",
+  "to": "2026-12-13",
+  "puzzles": 1825,
+  "sizes": {
+    "15x15": {
+      "puzzles": 1406,
+      "p25": 0.0,
+      "median": 0.0,
+      "p75": 1.0
+    },
+    "21x21": {
+      "puzzles": 228,
+      "p25": 0.0,
+      "median": 1.0,
+      "p75": 2.0
+    }
+  },
+  "weekdays15": {
+    "Monday": {
+      "puzzles": 244,
+      "p25": 0.0,
+      "median": 0.0,
+      "p75": 1.0
+    },
+    "Tuesday": {
+      "puzzles": 219,
+      "p25": 0.0,
+      "median": 0.0,
+      "p75": 1.0
+    },
+    "Wednesday": {
+      "puzzles": 215,
+      "p25": 0.0,
+      "median": 0.0,
+      "p75": 1.0
+    },
+    "Thursday": {
+      "puzzles": 222,
+      "p25": 0.0,
+      "median": 0.0,
+      "p75": 1.0
+    },
+    "Friday": {
+      "puzzles": 256,
+      "p25": 0.0,
+      "median": 0.0,
+      "p75": 1.0
+    },
+    "Saturday": {
+      "puzzles": 250,
+      "p25": 0.0,
+      "median": 0.0,
+      "p75": 1.0
+    }
+  }
+}

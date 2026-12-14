@@ -21,6 +21,7 @@
   <a href="#install">Install</a> ·
   <a href="#try-it">Try it</a> ·
   <a href="#commands">Commands</a> ·
+  <a href="crates/swords-fill">Swords Fill</a> ·
   <a href="crates/puz/README.md">Full guide</a> ·
   <a href="https://swords.cx">swords.cx</a>
 </p>
@@ -48,7 +49,7 @@ H E L L O
 ```
 
 - **One puzzle, one file.** A puzzle is a plain JSON file. Every command reads or changes one file. No account, no server.
-- **Fill a grid.** `puz autofill` fills a grid with good words, and `puz check` says whether it can be filled. The word list downloads once, from its own site.
+- **Fill a grid.** `puz autofill` uses [Swords Fill](crates/swords-fill) to fill the grid and improve weak entries. Use `puz regions` to inspect difficult areas and `puz lists` to manage personal word lists.
 - **Every common format.** Import Across Lite `.puz`. Export `.puz`, `.jpz`, a PNG, a printable PDF, or a newspaper submission PDF.
 - **Publish in one command.** `puz publish` puts a finished puzzle on [swords.cx](https://swords.cx) and prints a link to solve it in the browser, on any device.
 - **Built for scripts and AI agents.** Commands that report results take `--json`.
@@ -113,7 +114,9 @@ puz export my-puzzle.json --format pdf  # also puz, jpz, png, json
 puz import puzzle.puz                   # a .puz to a puzzle file
 puz publish my-puzzle.json              # put it on swords.cx and print the link
 puz autofill my-puzzle.json --write     # fill the rest of the grid
-puz check my-puzzle.json                # can the grid still be filled?
+puz check my-puzzle.json                # check crossing candidates
+puz regions my-puzzle.json --why        # inspect difficult regions
+puz lists                               # show active word lists
 puz export my-puzzle.json --format nyt  # a NYT submission PDF
 puz swords list                         # what you published, with solve stats
 ```
@@ -150,16 +153,18 @@ This is one Cargo workspace with four packages:
 |---|---|---|
 | `crates/puz` | `puz-cli` | The `puz` command. |
 | `crates/puz-core` | `puz-core` | A library: the puzzle file model and everything that works on one file. |
-| `crates/puz-fill` | `puz-fill` | A library: the fill engine (checks, fill, autofill, black-square patterns). It also builds for WebAssembly. |
+| [`crates/swords-fill`](crates/swords-fill) | `swords-fill` | Swords Fill, the crossword engine for the CLI and WebAssembly builder. |
 | `crates/swords` | `swords-client` | A library: publish to swords.cx and manage what you published. |
 
-`vendor/ingrid_core` is a copy of [ingrid_core](https://github.com/rf-/ingrid_core)'s fill search (MIT), with no word list in it. The fill commands download [Spread the Wordlist](https://www.spreadthewordlist.com) by Brooke Husic and Enrique Henestroza Anguiano ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)) on first use; it is not part of this repo.
+[Swords Fill](crates/swords-fill) combines Ryan Fitzgerald’s [Ingrid Core](https://github.com/rf-/ingrid_core) with a letter search inspired by John Hawksley’s [Orca](https://rainjacket.github.io/orca-solver). See the [algorithm](https://swords.cx/autofill) and [benchmarks](https://swords.cx/benchmark).
+
+The fill commands download [Spread the Wordlist](https://www.spreadthewordlist.com) by Brooke Husic and Enrique Henestroza Anguiano ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)) on first use; it is not part of this repo.
 
 ## How to release
 
 A tag starts the release. GitHub Actions (`.github/workflows/release.yml`) builds the five programs, writes `SHA256SUMS`, and makes the GitHub Release. Then it publishes `@swords-cx/puz` and its five platform packages to npm (`npm/build.mjs`). npm trusts this workflow (trusted publishing), so there is no npm token. swords.cx serves the newest release within 5 minutes, so the site needs no deploy.
 
-1. Set the new version in `Cargo.toml` (`[workspace.package] version`, and the matching `puz-core` and `puz-fill` versions in `crates/puz/Cargo.toml`). Run `cargo build --release` to update `Cargo.lock`.
+1. Set the new version in `Cargo.toml` (`[workspace.package] version`, and the matching `puz-core` and `swords-fill` versions in `crates/puz/Cargo.toml`). Run `cargo build --release` to update `Cargo.lock`.
 2. Commit: `git commit -am "puz X.Y.Z"`.
 3. Tag: `git tag vX.Y.Z`. The tag must match the version, or the workflow stops.
 4. Push both: `git push origin main vX.Y.Z`.
