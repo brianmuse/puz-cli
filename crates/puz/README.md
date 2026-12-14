@@ -15,7 +15,7 @@ The command is `puz`. The package is `puz-cli`.
 With npm (needs Node.js):
 
 ```sh
-npm i -g @swords-cx/puz && puz setup && puz wordlist install   # update with npm i -g @swords-cx/puz@latest
+npm i -g @swords-cx/puz && puz setup && puz lists install   # update with npm i -g @swords-cx/puz@latest
 ```
 
 Without Node.js, macOS and Linux:
@@ -128,7 +128,7 @@ To move a region: `puz copy my-puzzle.json 0,0 4,2 | puz paste my-puzzle.json 10
 | `puz update` | Get the newest puz. |
 | `puz wordlist install\|update\|status\|remove` | Download, refresh, show or delete the word list for the fill commands. See [The word list](#the-word-list). |
 | `puz wordlist use FILE` | Use your own word list file in place of the download. |
-| `puz lists [add\|enable\|disable\|remove\|why]` | Add more word lists next to the main one; fill uses them all. See [More word lists](#more-word-lists). |
+| `puz lists [install\|update\|add\|enable\|disable\|remove\|why]` | Choose word lists for fill, refresh downloads and inspect scores. See [More word lists](#more-word-lists). |
 | `puz fill`, `autofill`, `check`, `status`, ... | Fill and check a grid. See [Fill](#fill). |
 
 ## Fill
@@ -168,11 +168,23 @@ puz has no word list built in. The fill commands use [Spread the Word(list)](htt
 
 ### More word lists
 
-Have other word lists? Add them next to the main one, and fill uses them all:
+Run `puz lists install` to choose downloads. Type numbers such as `1 3`, names, or `all`. Press Enter to cancel. Each download comes directly from its publisher. New lists start enabled. Installing again leaves existing lists and their settings alone.
+
+Run `puz lists` to manage the lists. Type a number to turn a list on or off, or choose an action to install, import, update, inspect a score or remove a copy. Press Enter when you’re done.
 
 ```sh
-puz lists                          # your lists: number, on or off, answers, scale, credit
-puz lists add nediger.txt          # add a list (add it again after you change the file)
+puz lists install spreadtheword   # Spread the Word(list)
+puz lists install nediger kugelman
+puz lists install all             # all three
+puz lists update                  # refresh all installed downloads, including disabled ones
+puz lists update nediger          # refresh just one
+```
+
+Updates preserve on/off settings and leave imported files alone. If you already use a custom main file, Spread installs alongside it. In scripts and with `--json`, `puz lists` reports installed lists and `puz lists install` shows the catalog without downloading anything. Pass a name or `all` to download without a prompt.
+
+```sh
+puz lists --json                   # names, on/off settings, answer counts, scales and credits
+puz lists add theme-words.txt      # import a file again to pick up changes
 puz lists disable 2                # by number or name; enable turns it back on
 puz lists why etui "I can't tell you"   # where a word's score comes from
 puz lists remove 2                 # delete puz's copy
@@ -190,9 +202,10 @@ Scale: 0-60, because it has no scores, so each answer counts as 50 (fine).
 - **Merge.** Your own words win: liked words get the top score (60), banned words never go in (`puz words`). Then each answer gets its best score among the lists that are on.
 - **Storage.** puz keeps a copy of each list in `lists` in the puz data folder, with its details in `lists.json`, and saves the merged view, so the next fill reads one file. `--name`, `--author` and `--license` set the name and credit.
 
-Known lists:
+List sources and scoring:
 
-- [Nediger](https://codeberg.org/bewilderingly/Nediger-list) by bewilderingly (MIT). 99 is 55; 51 is 50 from 7 letters and 45 under that; 25 is 40; 49 (racy) is 10.
+- [Nediger](https://codeberg.org/bewilderingly/Nediger-list) by Will Nediger (bewilderingly, MIT). 99 is 55; 51 is 50 from 7 letters and 45 under that; 25 is 40; 49 (racy) is 10.
+- [Kugelman](https://github.com/jkugelman/wordlist#contents--licensing) by John Kugelman (MIT). This download uses the Grawlix score scale.
 - [Grawlix](https://github.com/jkugelman/grawlix)'s merged export, on its 0-60 scale. It mixes lists under different licenses, some noncommercial, so keep it for personal use.
 
 Rescoring each list onto one scale and merging them is an idea from Grawlix by John Kugelman (MIT); no Grawlix code is used.

@@ -29,10 +29,10 @@
 ---
 
 ```sh
-npm i -g @swords-cx/puz && puz setup && puz wordlist install
+npm i -g @swords-cx/puz && puz setup && puz lists install
 ```
 
-That installs `puz`, asks your name, and gets the word list for the fill commands. No Node.js? See [Install](#install) for a one-line script.
+That installs `puz`, asks your name, and lets you choose word lists for autofill. No Node.js? See [Install](#install) for a one-line script.
 
 ```console
 $ puz show hello-world.json
@@ -59,16 +59,16 @@ H E L L O
 With npm, on macOS, Linux or Windows (needs [Node.js](https://nodejs.org)):
 
 ```sh
-npm i -g @swords-cx/puz && puz setup && puz wordlist install
+npm i -g @swords-cx/puz && puz setup && puz lists install
 ```
 
 - `npm i -g @swords-cx/puz` installs the `puz` command. npm installs only the build for your computer, with no install script.
 - `puz setup` asks your name (the author of your puzzles) and, if you like, an email to keep your Swords puzzles on any device.
-- `puz wordlist install` downloads the word list the fill commands use.
+- `puz lists install` offers Spread the Word(list), Nediger and Kugelman. Choose one or more, or press Enter to skip.
 
 Update it with `npm i -g @swords-cx/puz@latest`.
 
-Without Node.js, use the install script. It installs puz and runs the same two steps.
+Without Node.js, use the install script. It installs puz, runs setup and offers Spread the Word(list). Run `puz lists install` for more options.
 
 macOS and Linux:
 
@@ -116,7 +116,9 @@ puz publish my-puzzle.json              # put it on swords.cx and print the link
 puz autofill my-puzzle.json --write     # fill the rest of the grid
 puz check my-puzzle.json                # check crossing candidates
 puz regions my-puzzle.json --why        # inspect difficult regions
-puz lists                               # show active word lists
+puz lists                               # manage word lists interactively
+puz lists install all                   # download all three lists
+puz lists update                        # refresh installed downloads
 puz export my-puzzle.json --format nyt  # a NYT submission PDF
 puz swords list                         # what you published, with solve stats
 ```
@@ -158,7 +160,7 @@ This is one Cargo workspace with four packages:
 
 [Swords Fill](crates/swords-fill) combines Ryan Fitzgerald’s [Ingrid Core](https://github.com/rf-/ingrid_core) with a letter search inspired by John Hawksley’s [Orca](https://rainjacket.github.io/orca-solver). See the [algorithm](https://swords.cx/autofill) and [benchmarks](https://swords.cx/benchmark).
 
-The fill commands download [Spread the Wordlist](https://www.spreadthewordlist.com) by Brooke Husic and Enrique Henestroza Anguiano ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)) on first use; it is not part of this repo.
+The [word list picker](crates/puz/README.md#more-word-lists) downloads lists from their publishers. With no lists installed, fill can offer [Spread the Wordlist](https://www.spreadthewordlist.com) by Brooke Husic and Enrique Henestroza Anguiano ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)) on first use. No word lists are bundled.
 
 ## How to release
 
@@ -170,6 +172,8 @@ A tag starts the release. GitHub Actions (`.github/workflows/release.yml`) build
 4. Push both: `git push origin main vX.Y.Z`.
 
 ## License
+
+Run `puz licenses` for the [Ingrid Core license](vendor/ingrid_core/LICENSE) included in the executable.
 
 Licensed under either of
 

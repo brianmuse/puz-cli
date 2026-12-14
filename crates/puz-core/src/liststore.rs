@@ -512,6 +512,9 @@ impl Store {
         if TAKEN.contains(&id.as_str()) || Some(id.as_str()) == self.base_id() {
             bail!("the name {name:?} is taken: give another with --name");
         }
+        if lists.iter().any(|l| l.id == id && l.file.is_none()) {
+            bail!("{} is a download. Give your file a different name with --name.", name);
+        }
         let replaced = lists.iter().any(|l| l.id == id);
         let info = ListInfo {
             id: id.clone(),
@@ -529,15 +532,47 @@ impl Store {
             file: Some(path),
             custom_scale: custom,
         };
+        self.write_list(lists, &info, &bytes)?;
+        Ok(Added { info, replaced, scale_why, skipped: parsed.skipped, first_skipped: parsed.first_skipped })
+    }
+
+    /// A catalog download has no source file on the user's computer. Never take over
+    /// a file import with a matching name, even when its credit and URL match.
+    pub fn install_download(&self, mut info: ListInfo, text: &str) -> Result<Added> {
+        let id = &info.id;
+        if id.is_empty() || *id != slug(id) || TAKEN.contains(&id.as_str()) || Some(id.as_str()) == self.base_id() {
+            bail!("invalid download id {id:?}");
+        }
+        core::rules_for(&info.scale)?;
+        let lists = self.load()?;
+        let old = lists.iter().find(|l| l.id == *id);
+        if let Some(previous) = old {
+            if previous.file.is_some() || previous.builtin || previous.url != info.url {
+                bail!("{} is already in use by another list", previous.name);
+            }
+            info.enabled = previous.enabled;
+        }
+        let parsed = core::parse(text);
+        if parsed.scored < 1000 || parsed.skipped > parsed.entries.len() {
+            bail!("{} did not return a valid scored word list", info.name);
+        }
+        info.file = None;
+        info.builtin = false;
+        info.entries = parsed.entries.len();
+        info.hash = format!("{:016x}", fnv(text.as_bytes()));
+        let replaced = old.is_some();
+        self.write_list(lists, &info, text.as_bytes())?;
+        Ok(Added { info, replaced, scale_why: "publisher's scale".into(), skipped: parsed.skipped, first_skipped: parsed.first_skipped })
+    }
+
+    fn write_list(&self, mut lists: Vec<ListInfo>, info: &ListInfo, bytes: &[u8]) -> Result<()> {
         std::fs::create_dir_all(&self.dir).with_context(|| format!("creating {}", self.dir.display()))?;
-        write_atomic(&self.list_file(&id), &bytes)?;
-        let mut lists = lists;
-        match lists.iter_mut().find(|l| l.id == id) {
+        write_atomic(&self.list_file(&info.id), bytes)?;
+        match lists.iter_mut().find(|l| l.id == info.id) {
             Some(l) => *l = info.clone(),
             None => lists.push(info.clone()),
         }
-        self.save(&lists)?;
-        Ok(Added { info, replaced, scale_why, skipped: parsed.skipped, first_skipped: parsed.first_skipped })
+        self.save(&lists)
     }
 
     /// Turn a list on or off, found by number, id or name (`resolve`). At least one list stays on.
@@ -767,6 +802,37 @@ mod tests {
         let d = std::env::temp_dir().join(format!("puz-liststore-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         Store { dir: d.join("lists"), cache: d.join("cache"), base: base.map(|t| Base::new(stwl_info(), Cow::Borrowed(t))), cmd: "puz lists" }
+    }
+
+    #[test]
+    fn download_updates_preserve_settings_and_local_files() {
+        let s = store("downloads", Some("oreo;50\n"));
+        let info = preset("nediger").unwrap();
+        let mut text = String::new();
+        for n in 0..1000 {
+            let letters: String = [676, 26, 1].map(|div| (b'a' + ((n / div) % 26) as u8) as char).into_iter().collect();
+            text.push_str(&format!("{letters};51\n"));
+        }
+        let first = s.install_download(info.clone(), &text).unwrap();
+        assert!(!first.replaced && first.info.enabled && first.info.file.is_none());
+        let local = s.dir.parent().unwrap().join("nediger.txt");
+        std::fs::write(&local, "mine;51\n").unwrap();
+        assert!(s.add(&local, &AddOptions::default()).is_err());
+        assert!(s.merged_text(&s.load().unwrap()).unwrap().unwrap().contains("aaa;45"));
+        s.set_enabled("nediger", false).unwrap();
+        assert!(s.install_download(info.clone(), "<html>error</html>").is_err());
+        assert_eq!(std::fs::read_to_string(s.list_file("nediger")).unwrap(), text);
+        text.push_str("oreo;99\n");
+        let updated = s.install_download(info.clone(), &text).unwrap();
+        assert!(updated.replaced && !updated.info.enabled);
+        assert_ne!(first.info.hash, updated.info.hash);
+        let (_, lists) = s.set_enabled("nediger", true).unwrap();
+        assert!(s.merged_text(&lists).unwrap().unwrap().contains("oreo;55"));
+        s.remove("nediger").unwrap();
+        s.add(&local, &AddOptions::default()).unwrap();
+        assert!(s.install_download(info, &text).is_err());
+        assert_eq!(std::fs::read_to_string(s.list_file("nediger")).unwrap(), "mine;51\n");
+        std::fs::remove_dir_all(s.dir.parent().unwrap()).unwrap();
     }
 
     #[test]

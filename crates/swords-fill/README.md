@@ -39,7 +39,7 @@ The Cargo package is `swords-fill` and the Rust import is `swords_fill`. It live
 
 ```toml
 [dependencies]
-swords-fill = { git = "https://github.com/brianmuse/puz-cli", tag = "v0.15.0" }
+swords-fill = { git = "https://github.com/brianmuse/puz-cli", tag = "v0.15.1" }
 ```
 
 The host supplies the word list with [`engine::set_default_wordlist`](src/engine.rs). The CLI uses [`autofill::run`](src/autofill.rs). See the [CLI implementation](../puz/src/fill.rs) for how to construct the options, read the report and request block suggestions.

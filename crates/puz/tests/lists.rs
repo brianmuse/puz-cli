@@ -121,3 +121,46 @@ fn lists_end_to_end() {
     assert!(!Path::new(&dir).join("home/.config/puz/lists").exists(), "lists live in the data folder");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn catalog_without_a_terminal() {
+    let dir = std::env::temp_dir().join(format!("puz-list-catalog-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let puz = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_puz"))
+            .arg("lists")
+            .args(args)
+            .current_dir(&dir)
+            .env("PUZ_DATA_DIR", dir.join("data"))
+            .env("PUZ_CONFIG_DIR", dir.join("config"))
+            .env("PUZ_NO_UPDATE_CHECK", "1")
+            .env_remove("PUZ_LIBRARY")
+            .output()
+            .unwrap()
+    };
+    let report = |args: &[&str]| serde_json::from_str::<serde_json::Value>(&ok(puz(args))).unwrap();
+    assert!(ok(puz(&[])).contains("No word lists"));
+    assert!(ok(puz(&["install"])).contains("Kugelman"));
+    let v = report(&["install", "--json"]);
+    assert_eq!(v, report(&["--json", "install"]));
+    let available = v["available"].as_array().unwrap();
+    assert_eq!(available.iter().map(|l| l["name"].as_str().unwrap()).collect::<Vec<_>>(), ["spreadtheword", "nediger", "kugelman"]);
+    assert!(available.iter().all(|l| l["installed"] == false && l["license"].is_string()));
+    assert!(fails(puz(&["install", "all", "unknown"])).contains("Unknown download"));
+    assert!(fails(puz(&["update", "nediger"])).contains("install nediger"));
+    assert_eq!(report(&["update", "--json"])["updated"], serde_json::json!([]));
+    assert!(!dir.join("data/spreadthewordlist.dict").exists());
+    fs::write(dir.join("nediger.txt"), "oreo;51\n").unwrap();
+    ok(puz(&["add", "nediger.txt"]));
+    assert!(fails(puz(&["install", "nediger"])).contains("local list"));
+    assert_eq!(report(&["update", "--json"])["updated"], serde_json::json!([]));
+    assert_eq!(fs::read_to_string(dir.join("data/lists/nediger.txt")).unwrap(), "oreo;51\n");
+    fs::write(dir.join("data/spreadthewordlist.dict"), "oreo;50\n").unwrap();
+    ok(puz(&["disable", "spreadtheword"]));
+    let out = report(&["install", "spreadtheword", "--json"]);
+    assert_eq!(out["already_installed"], serde_json::json!(["spreadtheword"]));
+    assert_eq!(out["lists"][0]["enabled"], false);
+    ok(puz(&["enable", "spreadtheword"]));
+    assert_eq!(report(&["--json"])["lists"][0]["enabled"], true);
+    fs::remove_dir_all(dir).unwrap();
+}

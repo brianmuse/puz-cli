@@ -6,6 +6,9 @@
 //! each answer's best score among the lists that are on, after each list's scores are mapped onto
 //! one scale. The storage, scales and merge rule are in `puz_core::liststore` and `puz_core::lists`.
 
+mod catalog;
+mod menu;
+
 use crate::wordlist;
 use anyhow::Result;
 use puz_core::lists::Mine;
@@ -15,6 +18,17 @@ use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 pub enum Cmd {
+    /// Choose downloads interactively, or name spreadtheword, nediger, kugelman or all.
+    /// Already installed lists keep their current on/off setting.
+    Install {
+        #[arg(value_name = "LIST")]
+        names: Vec<String>,
+    },
+    /// Refresh installed downloads. Omit LIST for all. Files added by hand are left alone.
+    Update {
+        #[arg(value_name = "LIST")]
+        names: Vec<String>,
+    },
     /// Add a word list file, or replace one you added before
     ///
     /// One answer per line: `oreo;50`, `oreo;50;a note`, `oreo<TAB>50`, `oreo,50`, or just `oreo`
@@ -44,33 +58,23 @@ pub enum Cmd {
         url: Option<String>,
         #[arg(long)]
         version: Option<String>,
-        #[arg(long)]
-        json: bool,
     },
     /// Use a list in fill. LIST is its number in `puz lists` or its name.
     Enable {
         list: String,
-        #[arg(long)]
-        json: bool,
     },
     /// Stop using a list in fill (puz keeps it). LIST is its number or name.
     Disable {
         list: String,
-        #[arg(long)]
-        json: bool,
     },
     /// Delete puz's copy of a list. LIST is its number or name.
     Remove {
         list: String,
-        #[arg(long)]
-        json: bool,
     },
     /// Show where an answer's score comes from: your liked and banned words, and each list's score
     Why {
         #[arg(required = true)]
         answers: Vec<String>,
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -144,7 +148,7 @@ fn print_lists(s: &Store, json: bool, extra: Option<serde_json::Value>) -> Resul
         println!("{}", serde_json::to_string_pretty(&v)?);
     } else {
         if lists.is_empty() {
-            println!("No word list yet. Run `puz wordlist install`, or add one with `puz lists add FILE`.\n");
+            println!("No word lists yet. Run `puz lists install` to choose or `puz lists add FILE` to import.\n");
         }
         print!("{}", store::render(&lists, (liked, banned), "puz words", "puz lists"));
     }
@@ -153,18 +157,23 @@ fn print_lists(s: &Store, json: bool, extra: Option<serde_json::Value>) -> Resul
 
 /// `puz lists` with no subcommand.
 pub fn show(json: bool) -> Result<()> {
+    if menu::interactive(json) {
+        return menu::manage(&mut swords_client::setup::Terminal);
+    }
     print_lists(&full()?, json, None)
 }
 
 /// Run `puz lists ...`.
-pub fn run(cmd: Cmd) -> Result<()> {
+pub fn run(cmd: Cmd, json: bool) -> Result<()> {
     let s = full()?;
-    let json = match &cmd {
-        Cmd::Add { json, .. } | Cmd::Enable { json, .. } | Cmd::Disable { json, .. } | Cmd::Remove { json, .. } | Cmd::Why { json, .. } => *json,
-    };
     let mut extra = None;
     match cmd {
-        Cmd::Why { answers, json } => {
+        Cmd::Install { names } if names.is_empty() => {
+            return menu::install(&mut swords_client::setup::Terminal, &s, json);
+        }
+        Cmd::Install { names } => return catalog::sync(&s, &names, false, json),
+        Cmd::Update { names } => return catalog::sync(&s, &names, true, json),
+        Cmd::Why { answers } => {
             let (_, _, m) = mine();
             let rows = s.why(&answers, &*m)?;
             if json {
@@ -183,21 +192,24 @@ pub fn run(cmd: Cmd) -> Result<()> {
             }
         }
         Cmd::Enable { list, .. } => {
-            let (l, _) = s.set_enabled(&list, true)?;
+            let (l, _) = s.set_enabled(catalog::list_key(&s, &list), true)?;
             if !json {
                 println!("{} is on.\n", l.name);
             }
         }
         Cmd::Disable { list, .. } => {
-            let (l, _) = s.set_enabled(&list, false)?;
+            let (l, _) = s.set_enabled(catalog::list_key(&s, &list), false)?;
             if !json {
                 println!("{} is off. Turn it back on with: puz lists enable {}\n", l.name, l.id);
             }
         }
         Cmd::Remove { list, .. } => {
-            let (l, left) = s.remove(&list)?;
+            let (l, left) = s.remove(catalog::list_key(&s, &list))?;
             if !json {
-                let again = l.file.as_deref().map(|f| format!(" Add it again with: puz lists add {}", shell_quote(f))).unwrap_or_default();
+                let again = match &l.file {
+                    Some(f) => format!(" Add it again with: puz lists add {}", shell_quote(f)),
+                    None => format!(" Install again with: puz lists install {}", l.id),
+                };
                 println!("Removed {}.{again}\n", l.name);
                 if left.is_empty() && s.base.is_none() {
                     println!("There is no word list left. Run `puz wordlist install` to get one.\n");

@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 /// next save. Every command reads or changes one file and needs nothing else: no account, no
 /// server. PUZZLE is a file path (my-puzzle.json).
 ///
-/// Swords Fill powers the crossword fill commands. Run `puz wordlist install` to download
-/// Spread the Wordlist or supply your own list.
+/// Swords Fill powers the crossword fill commands. Run `puz lists install` to choose word
+/// lists or `puz lists add FILE` to supply your own.
 ///
 /// If you keep your puzzles in one folder, name it with --library or $PUZ_LIBRARY. PUZZLE may
 /// then also be a name inside that folder: "my-puzzle" or "drafts/my-puzzle.json".
@@ -560,13 +560,15 @@ enum Cmd {
         #[command(subcommand)]
         cmd: wordlist::Cmd,
     },
-    /// Word lists next to the main one: add your own, turn them on or off, and see where a word's
-    /// score comes from. Fill uses your liked and banned words first, then each answer's best
-    /// score among the lists that are on.
+    /// Show the puz license choices and the Ingrid Core notice
+    Licenses,
+    /// Manage word lists interactively, install downloads, or import your own files.
+    /// In scripts, show installed lists, credits and scoring scales.
     Lists {
         #[command(subcommand)]
         cmd: Option<lists::Cmd>,
-        #[arg(long)]
+        /// Print JSON without prompting
+        #[arg(long, global = true)]
         json: bool,
     },
     #[command(flatten)]
@@ -881,7 +883,7 @@ Start here:
   puz export my-puzzle.json --format pdf Print it
 
 Fill the grid:
-  puz wordlist install                   Get a word list (once)
+  puz lists install                      Choose word lists
   puz autofill my-puzzle.json            Fill the grid with Swords Fill
 
 Every command:      puz help
@@ -1231,9 +1233,12 @@ fn run(cli: Cli) -> Result<i32> {
                 wordlist::offer();
             }
         }
+        Cmd::Licenses => {
+            println!("puz is available under MIT or Apache-2.0.\n\nIngrid Core\n{}", include_str!("../../../vendor/ingrid_core/LICENSE"));
+        }
         Cmd::Wordlist { cmd } => wordlist::run(cmd)?,
         Cmd::Lists { cmd: None, json } => lists::show(json)?,
-        Cmd::Lists { cmd: Some(cmd), .. } => lists::run(cmd)?,
+        Cmd::Lists { cmd: Some(cmd), json } => lists::run(cmd, json)?,
         Cmd::Fill(cmd) => fill::run(cmd, &ctx)?,
         Cmd::Stats { puzzle, rules, json } => {
             let (p, _) = ctx.load(&puzzle)?;

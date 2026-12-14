@@ -20,7 +20,7 @@ pub const CREDIT: &str = "Word list: Spread the Word(list), https://www.spreadth
 Licensed CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/): free for non-commercial use, with credit.";
 
 /// Said after an install: more lists can go next to this one.
-pub const LISTS_HINT: &str = "Have word lists of your own? Add them next to this one with: puz lists add FILE";
+pub const LISTS_HINT: &str = "Choose more word lists with `puz lists install` or import a file with `puz lists add FILE`.";
 
 const LIST_FILE: &str = "spreadthewordlist.dict";
 const STATE_FILE: &str = "wordlist.json";
@@ -148,7 +148,7 @@ pub fn ensure(yes: bool) -> Result<()> {
 }
 
 /// Can puz ask a question here? A terminal on stdin and stderr, and not an AI agent's run.
-fn can_ask() -> bool {
+pub(crate) fn can_ask() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && !puz_core::swords::in_agent_run()
 }
 
@@ -166,27 +166,35 @@ fn confirm(question: &str) -> Result<bool> {
     Ok(a.is_empty() || a.starts_with('y'))
 }
 
-/// Download Spread the Word(list) into the data folder and print the credit. Returns the file.
-fn download(quiet: bool) -> Result<PathBuf> {
-    let dir = data_dir();
-    std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+/// Fetch only URLs supplied by the CLI's catalog, never a URL from an imported list.
+pub(crate) fn fetch(url: &str, quiet: bool) -> Result<String> {
     if !quiet {
-        eprintln!("{}", Pen::stderr().dim(&format!("Downloading {URL} …")));
+        eprintln!("{}", Pen::stderr().dim(&format!("Downloading {url} …")));
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(120)))
         .user_agent(format!("puz/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
-    let mut reply = agent.get(URL).call().with_context(|| format!("Can't download the word list from {URL}"))?;
-    let text = reply.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().context("reading the word list download")?;
-    let entries = count_entries(&text);
+    let mut reply = agent.get(url).call().with_context(|| format!("Can't download the word list from {url}"))?;
+    reply.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().context("reading the word list download")
+}
+
+fn download(quiet: bool) -> Result<PathBuf> {
+    let text = fetch(URL, quiet)?;
+    save_download(&text, quiet)
+}
+
+pub(crate) fn save_download(text: &str, quiet: bool) -> Result<PathBuf> {
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+    let entries = count_entries(text);
     if entries < 1000 {
         bail!("{URL} did not send a word list (one `word;score` per line).");
     }
     let file = dir.join(LIST_FILE);
     let tmp = dir.join(format!("{LIST_FILE}.part"));
-    std::fs::write(&tmp, &text)?;
+    std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, &file)?;
     let mut state = load_state(&dir);
     state.downloaded = Some(now());
@@ -304,7 +312,7 @@ fn indent(text: &str) -> String {
 }
 
 /// 304410 as 304,410.
-fn thousands(n: usize) -> String {
+pub(crate) fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -324,7 +332,7 @@ fn json_out(v: serde_json::Value) -> Result<()> {
 /// Offer the download after puz is installed or updated: ask at a terminal when no list is there;
 /// otherwise say how to install it later. Never fails.
 pub fn offer() {
-    if find().is_some() {
+    if find().is_some() || !crate::lists::extra_on().is_empty() {
         return;
     }
     let later = "Skipped the word list. The fill commands need it; install it later with: puz wordlist install";

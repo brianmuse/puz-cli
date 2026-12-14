@@ -5,10 +5,10 @@ Make crossword puzzles from the command line. Publish them on [swords.cx](https:
 ## Install
 
 ```sh
-npm i -g {{name}} && puz setup && puz wordlist install
+npm i -g {{name}} && puz setup && puz lists install
 ```
 
-`puz setup` asks your name (the author of your puzzles) and, if you like, an email. `puz wordlist install` gets the word list for the fill commands.
+`puz setup` asks your name (the author of your puzzles) and, if you like, an email. `puz lists install` lets you choose Spread the Word(list), Nediger, Kugelman or all three. Use `puz lists` to manage them and `puz lists update` to refresh downloads.
 
 Then try `puz publish hello-world.puz`: a small puzzle, with a link anyone can solve.
 
